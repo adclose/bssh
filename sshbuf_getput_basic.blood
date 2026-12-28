@@ -1,0 +1,214 @@
+// Translated to Blood from OpenSSH's sshbuf-getput-basic.c (openssh-portable ff2488f5). Unofficial.
+// Changes from the C are listed in README.md. The original notice follows.
+//
+// 	$OpenBSD: sshbuf-getput-basic.c,v 1.16 2026/12/17 22:19:14 markus Exp $	
+// 
+// Copyright (c) 2011 Damien Miller
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+namespace bssh
+
+/// `PEEK_U64` and friends, big endian. The caller checks the range first.
+priv fn peek_be(p: [u8], at: u64, width: u64) -> u64 requires at <= p.len && width <= 8 && width <= p.len - at {
+    loop (i: u64 = 0, v: u64 = 0) {
+        if i == width { break v }
+        continue(i + 1, (v << 8) | p[at + i].to_u64())
+    }
+}
+
+/// `sshbuf_get`: removes and returns `len` bytes.
+pub fn SshBuf.get(mut b: SshBuf, len: u64) -> Vec<u8> fails { SshErr } {
+    if len > b.len() { fail SshErr.MessageIncomplete }
+    let out: Vec<u8> = b.ptr()[0..len].to_vec()
+    b.consume(len)?
+    out
+}
+
+priv fn SshBuf.get_be(mut b: SshBuf, width: u64) -> u64 fails { SshErr } requires width <= 8 {
+    if width > b.len() { fail SshErr.MessageIncomplete }
+    let v = peek_be(b.ptr(), 0, width)
+    b.consume(width)?
+    v
+}
+
+pub fn SshBuf.get_u64(mut b: SshBuf) -> u64 fails { SshErr } { b.get_be(8)? }
+pub fn SshBuf.get_u32(mut b: SshBuf) -> u32 fails { SshErr } { b.get_be(4)?.to_u32() }
+pub fn SshBuf.get_u16(mut b: SshBuf) -> u16 fails { SshErr } { b.get_be(2)?.to_u16() }
+pub fn SshBuf.get_u8(mut b: SshBuf) -> u8 fails { SshErr } { b.get_be(1)?.to_u8() }
+
+priv fn SshBuf.peek_at(b: SshBuf, offset: u64, width: u64) -> u64 fails { SshErr } requires width <= 8 {
+    if offset > b.len() || width > b.len() - offset { fail SshErr.MessageIncomplete }
+    peek_be(b.ptr(), offset, width)
+}
+
+pub fn SshBuf.peek_u64(b: SshBuf, offset: u64) -> u64 fails { SshErr } { b.peek_at(offset, 8)? }
+pub fn SshBuf.peek_u32(b: SshBuf, offset: u64) -> u32 fails { SshErr } { b.peek_at(offset, 4)?.to_u32() }
+pub fn SshBuf.peek_u16(b: SshBuf, offset: u64) -> u16 fails { SshErr } { b.peek_at(offset, 2)?.to_u16() }
+pub fn SshBuf.peek_u8(b: SshBuf, offset: u64) -> u8 fails { SshErr } { b.peek_at(offset, 1)?.to_u8() }
+
+/// `sshbuf_peek_string_direct`: the body of the length-prefixed string at the
+/// front, without consuming it.
+pub fn SshBuf.peek_string(b: SshBuf) -> [u8] from { b } fails { SshErr } {
+    if b.len() < 4 { fail SshErr.MessageIncomplete }
+    let p = b.ptr()
+    let len = peek_be(p, 0, 4)
+    if len > SSHBUF_SIZE_MAX - 4 { fail SshErr.StringTooLarge }
+    if b.len() - 4 < len { fail SshErr.MessageIncomplete }
+    p[4..4 + len]
+}
+
+/// `sshbuf_get_string`.
+pub fn SshBuf.get_string(mut b: SshBuf) -> Vec<u8> fails { SshErr } {
+    let out: Vec<u8> = b.peek_string()?.to_vec()
+    b.consume(out.len() + 4)?
+    out
+}
+
+/// `sshbuf_skip_string`.
+pub fn SshBuf.skip_string(mut b: SshBuf) fails { SshErr } {
+    let len = b.peek_string()?.len
+    b.consume(len + 4)?
+}
+
+/// `sshbuf_get_cstring`: a string with no NUL except, optionally, its last byte.
+pub fn SshBuf.get_cstring(mut b: SshBuf) -> Vec<u8> fails { SshErr } {
+    let s = b.peek_string()?
+    for i in 0..s.len {
+        if s[i] == 0u8 && i != s.len - 1 { fail SshErr.InvalidFormat }
+    }
+    b.get_string()?
+}
+
+/// `sshbuf_get_stringb`: moves one string from `b` onto the end of `v`.
+pub fn SshBuf.get_stringb(mut b: SshBuf, mut v: SshBuf) fails { SshErr } {
+    let body = b.peek_string()?
+    let len = body.len
+    v.put(body)?
+    b.consume(len + 4)?
+}
+
+/// `sshbuf_put`.
+pub fn SshBuf.put(mut b: SshBuf, v: [u8]) fails { SshErr } {
+    b.allocate(v.len)?
+    b.d.push_bytes(v)
+}
+
+/// `sshbuf_putb`.
+pub fn SshBuf.putb(mut b: SshBuf, v: SshBuf) fails { SshErr } { b.put(v.ptr())? }
+
+priv fn SshBuf.put_be(mut b: SshBuf, v: u64, width: u64) fails { SshErr } requires width >= 1 && width <= 8 {
+    b.allocate(width)?
+    for i in 0..width {
+        b.d.push_byte(((v >> (8 * (width - 1 - i))) & 0xff).to_u8())
+    }
+}
+
+pub fn SshBuf.put_u64(mut b: SshBuf, v: u64) fails { SshErr } { b.put_be(v, 8)? }
+pub fn SshBuf.put_u32(mut b: SshBuf, v: u32) fails { SshErr } { b.put_be(v.to_u64(), 4)? }
+pub fn SshBuf.put_u16(mut b: SshBuf, v: u16) fails { SshErr } { b.put_be(v.to_u64(), 2)? }
+pub fn SshBuf.put_u8(mut b: SshBuf, v: u8) fails { SshErr } { b.put_be(v.to_u64(), 1)? }
+
+/// `sshbuf_poke`: overwrites bytes that are already in the buffer.
+pub fn SshBuf.poke(mut b: SshBuf, offset: u64, v: [u8]) fails { SshErr } {
+    if offset > b.len() || v.len > b.len() - offset { fail SshErr.NoBufferSpace }
+    if b.readonly { fail SshErr.BufferReadOnly }
+    for i in 0..v.len {
+        b.d.set(b.off + offset + i, v[i])
+    }
+}
+
+priv fn SshBuf.poke_be(mut b: SshBuf, offset: u64, v: u64, width: u64) fails { SshErr } requires width >= 1 && width <= 8 {
+    if offset > b.len() || width > b.len() - offset { fail SshErr.NoBufferSpace }
+    if b.readonly { fail SshErr.BufferReadOnly }
+    for i in 0..width {
+        b.d.set(b.off + offset + i, ((v >> (8 * (width - 1 - i))) & 0xff).to_u8())
+    }
+}
+
+pub fn SshBuf.poke_u64(mut b: SshBuf, offset: u64, v: u64) fails { SshErr } { b.poke_be(offset, v, 8)? }
+pub fn SshBuf.poke_u32(mut b: SshBuf, offset: u64, v: u32) fails { SshErr } { b.poke_be(offset, v.to_u64(), 4)? }
+pub fn SshBuf.poke_u16(mut b: SshBuf, offset: u64, v: u16) fails { SshErr } { b.poke_be(offset, v.to_u64(), 2)? }
+pub fn SshBuf.poke_u8(mut b: SshBuf, offset: u64, v: u8) fails { SshErr } { b.poke_be(offset, v.to_u64(), 1)? }
+
+/// `sshbuf_put_string`: a `uint32` length, then the bytes.
+pub fn SshBuf.put_string(mut b: SshBuf, v: [u8]) fails { SshErr } {
+    if v.len > SSHBUF_SIZE_MAX - 4 { fail SshErr.NoBufferSpace }
+    b.allocate(v.len + 4)?
+    b.put_u32(v.len.to_u32())?
+    b.d.push_bytes(v)
+}
+
+/// `sshbuf_put_cstring`.
+pub fn SshBuf.put_cstring(mut b: SshBuf, v: str) fails { SshErr } { b.put_string(v)? }
+
+/// `sshbuf_put_stringb`.
+pub fn SshBuf.put_stringb(mut b: SshBuf, v: SshBuf) fails { SshErr } { b.put_string(v.ptr())? }
+
+/// `sshbuf_froms`: removes one string and returns it as a read-only buffer.
+pub fn SshBuf.froms(mut b: SshBuf) -> SshBuf fails { SshErr } {
+    let child = SshBuf.from(b.peek_string()?)?
+    b.skip_string()?
+    child
+}
+
+/// `sshbuf_put_bignum2_bytes`: an unsigned magnitude as an SSH `mpint`.
+pub fn SshBuf.put_bignum2_bytes(mut b: SshBuf, v: [u8]) fails { SshErr } {
+    if v.len > SSHBUF_SIZE_MAX - 5 { fail SshErr.NoBufferSpace }
+    let start = loop (i: u64 = 0) {
+        if i == v.len || v[i] != 0u8 { break i }
+        continue(i + 1)
+    }
+    let len = v.len - start
+    // A leading zero keeps a set high bit from reading as a negative number.
+    let prepend: u64 = if len > 0 && (v[start] & 0x80u8) != 0u8 { 1 } else { 0 }
+    b.allocate(len + 4 + prepend)?
+    b.put_u32((len + prepend).to_u32())?
+    if prepend == 1 { b.put_u8(0u8)? }
+    b.put(v[start..v.len])?
+}
+
+/// `sshbuf_get_bignum2_bytes_direct`: an `mpint` with its leading zeros removed.
+pub fn SshBuf.get_bignum2_bytes(mut b: SshBuf) -> Vec<u8> fails { SshErr } {
+    let d = b.peek_string()?
+    let olen = d.len
+    if olen != 0 && (d[0] & 0x80u8) != 0u8 { fail SshErr.BignumIsNegative }
+    if olen > SSHBUF_MAX_BIGNUM + 1 || (olen == SSHBUF_MAX_BIGNUM + 1 && d[0] != 0u8) {
+        fail SshErr.BignumTooLarge
+    }
+    let start = loop (i: u64 = 0) {
+        if i == olen || d[i] != 0u8 { break i }
+        continue(i + 1)
+    }
+    let out: Vec<u8> = d[start..olen].to_vec()
+    b.consume(olen + 4)?
+    out
+}
+
+/// `sshbuf_get_nulterminated_string`: up to `maxlen` bytes ending in a NUL,
+/// which is consumed but not returned.
+pub fn SshBuf.get_nulterminated_string(mut b: SshBuf, maxlen: u64) -> Vec<u8> fails { SshErr } {
+    let zero: [u8; 1] = [0u8]
+    let len = try { b.find(0, zero)? } catch {
+        SshErr.InvalidFormat => {
+            if b.len() < maxlen { fail SshErr.MessageIncomplete }
+            fail SshErr.InvalidFormat
+        }
+        _ => ?
+    }
+    if len > maxlen { fail SshErr.InvalidFormat }
+    let out: Vec<u8> = b.ptr()[0..len].to_vec()
+    b.consume(len + 1)?
+    out
+}

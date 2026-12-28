@@ -1,0 +1,170 @@
+// Translated to Blood from OpenSSH's sshbuf.c (openssh-portable ff2488f5). Unofficial.
+// Changes from the C are listed in README.md. The original notice follows.
+//
+// 	$OpenBSD: sshbuf.c,v 1.25 2026/11/27 18:38:32 djm Exp $	
+// 
+// Copyright (c) 2011 Damien Miller
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+namespace bssh
+
+/// Hard maximum size.
+pub const SSHBUF_SIZE_MAX: u64 = 0x800_0000
+/// Max bignum bytes.
+pub const SSHBUF_MAX_BIGNUM: u64 = 2048
+pub const SSHBUF_SIZE_INIT: u64 = 256
+pub const SSHBUF_SIZE_INC: u64 = 256
+/// Minimum packable offset.
+pub const SSHBUF_PACK_MIN: u64 = 8192
+/// Extra allocation is at most `max_size / SSHBUF_SLACK_DIV`.
+pub const SSHBUF_SLACK_DIV: u64 = 2
+
+/// A byte queue: appended at the end, consumed from the front.
+///
+/// C's parent and child buffers do not exist here; `froms` and `fromb` copy.
+/// Call `free` to wipe a buffer that held secrets.
+pub struct SshBuf {
+    priv d: std.bytes.Bytes,
+    priv off: u64,
+    priv max: u64,
+    priv readonly: bool,
+}
+
+/// `sshbuf_new`.
+pub fn SshBuf.new() -> SshBuf {
+    SshBuf { d: std.bytes.Bytes.with_capacity(SSHBUF_SIZE_INIT), off: 0, max: SSHBUF_SIZE_MAX, readonly: false }
+}
+
+/// `sshbuf_from`: a read-only buffer over a copy of `blob`.
+pub fn SshBuf.from(blob: [u8]) -> SshBuf fails { SshErr } {
+    if blob.len > SSHBUF_SIZE_MAX { fail SshErr.InvalidArgument }
+    let d = std.bytes.Bytes.with_capacity(blob.len)
+    d.push_bytes(blob)
+    SshBuf { d, off: 0, max: blob.len, readonly: true }
+}
+
+/// `sshbuf_fromb`: a read-only copy of the unconsumed contents.
+pub fn SshBuf.fromb(b: SshBuf) -> SshBuf fails { SshErr } { SshBuf.from(b.ptr())? }
+
+/// `sshbuf_free`: wipes the contents and releases the buffer.
+pub fn SshBuf.free(move b: SshBuf) {
+    b.d.truncate_zeroize(0)
+}
+
+/// `sshbuf_reset`.
+pub fn SshBuf.reset(mut b: SshBuf) {
+    if b.readonly {
+        b.off = b.d.len()
+        return
+    }
+    b.d.truncate_zeroize(0)
+    b.off = 0
+}
+
+/// `sshbuf_len`: unconsumed bytes.
+pub fn SshBuf.len(b: SshBuf) -> u64 { b.d.len() - b.off }
+
+/// `sshbuf_max_size`.
+pub fn SshBuf.max_size(b: SshBuf) -> u64 { b.max }
+
+/// `sshbuf_avail`: how many more bytes may be appended.
+pub fn SshBuf.avail(b: SshBuf) -> u64 {
+    if b.readonly { 0 } else { b.max - b.len() }
+}
+
+/// `sshbuf_ptr`: the unconsumed bytes.
+pub fn SshBuf.ptr(b: SshBuf) -> [u8] from { b } {
+    b.d.view_range(b.off, b.d.len())
+}
+
+/// `sshbuf_set_max_size`.
+pub fn SshBuf.set_max_size(mut b: SshBuf, max_size: u64) fails { SshErr } {
+    if max_size == b.max { return }
+    if b.readonly { fail SshErr.BufferReadOnly }
+    if max_size > SSHBUF_SIZE_MAX { fail SshErr.NoBufferSpace }
+    b.maybe_pack(true)
+    if max_size < b.d.len() { fail SshErr.NoBufferSpace }
+    b.max = max_size
+}
+
+priv fn SshBuf.maybe_pack(mut b: SshBuf, force: bool) {
+    if b.off == 0 || b.readonly { return }
+    if force || (b.off >= SSHBUF_PACK_MIN && b.off >= (b.d.len() - b.off) / SSHBUF_SLACK_DIV) {
+        b.d.consume(b.off)
+        b.off = 0
+    }
+}
+
+/// `sshbuf_check_reserve`.
+pub fn SshBuf.check_reserve(b: SshBuf, len: u64) fails { SshErr } {
+    if b.readonly { fail SshErr.BufferReadOnly }
+    // Written so that no term can overflow: `len <= max` before the subtraction.
+    if len > b.max || b.max - len < b.len() { fail SshErr.NoBufferSpace }
+}
+
+/// `sshbuf_allocate`: makes room for `len` more bytes.
+///
+/// Growth goes through a fresh allocation so the old one can be wiped, as
+/// `recallocarray` does.
+pub fn SshBuf.allocate(mut b: SshBuf, len: u64) fails { SshErr } {
+    b.check_reserve(len)?
+    let slack = std.num.max(b.max / SSHBUF_SLACK_DIV, 1)
+    let max_alloc = b.max + slack
+    b.maybe_pack(b.d.len() + len > max_alloc)
+    let need = b.d.len() + len
+    if need <= b.d.cap() { return }
+    let grown = std.num.max(need, b.d.cap() + b.d.cap() / 4)
+    let rounded = (grown + SSHBUF_SIZE_INC - 1) / SSHBUF_SIZE_INC * SSHBUF_SIZE_INC
+    let fresh = std.bytes.Bytes.with_capacity(std.num.max(std.num.min(rounded, max_alloc), need))
+    fresh.push_bytes(b.d.view_of())
+    b.d.truncate_zeroize(0)
+    b.d = move fresh
+}
+
+/// `sshbuf_reserve`: appends `len` zero bytes, to be filled with `poke`.
+pub fn SshBuf.reserve(mut b: SshBuf, len: u64) fails { SshErr } {
+    b.allocate(len)?
+    b.d.resize(b.d.len() + len, 0u8)
+}
+
+priv fn SshBuf.drop_if_empty(mut b: SshBuf) {
+    if b.off == b.d.len() && !b.readonly {
+        b.d.clear()
+        b.off = 0
+    }
+}
+
+/// `sshbuf_consume`: discards `len` bytes from the front.
+pub fn SshBuf.consume(mut b: SshBuf, len: u64) fails { SshErr } {
+    if len == 0 { return }
+    if len > b.len() { fail SshErr.MessageIncomplete }
+    b.off += len
+    b.drop_if_empty()
+}
+
+/// `sshbuf_consume_end`: discards `len` bytes from the end.
+pub fn SshBuf.consume_end(mut b: SshBuf, len: u64) fails { SshErr } {
+    if len == 0 { return }
+    if len > b.len() { fail SshErr.MessageIncomplete }
+    b.d.truncate(b.d.len() - len)
+    b.drop_if_empty()
+}
+
+/// `sshbuf_consume_upto_child`: advances to where a copy made from this buffer
+/// has got to.
+pub fn SshBuf.consume_upto_child(mut b: SshBuf, child: SshBuf) fails { SshErr } {
+    if child.len() > b.len() { fail SshErr.InvalidArgument }
+    b.consume(b.len() - child.len())?
+}

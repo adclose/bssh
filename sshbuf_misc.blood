@@ -1,0 +1,141 @@
+// Translated to Blood from OpenSSH's sshbuf-misc.c (openssh-portable ff2488f5). Unofficial.
+// Changes from the C are listed in README.md. The original notice follows.
+//
+// 	$OpenBSD: sshbuf-misc.c,v 1.24 2026/12/19 13:14:04 djm Exp $	
+// 
+// Copyright (c) 2011 Damien Miller
+//
+// Permission to use, copy, modify, and distribute this software for any
+// purpose with or without fee is hereby granted, provided that the above
+// copyright notice and this permission notice appear in all copies.
+//
+// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+namespace bssh
+
+/// `sshbuf_dtob16`: lowercase hex.
+pub fn SshBuf.dtob16(b: SshBuf) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in b.ptr() {
+        out.push_hex(c.to_u64(), 2, std.enc.Case.Lower)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `sshbuf_b16tod`.
+pub fn SshBuf.b16tod(b16: str) -> SshBuf fails { SshErr } {
+    if b16.len() % 2 != 0 { fail SshErr.InvalidFormat }
+    let ret = SshBuf.new()
+    loop (o: u64 = 0) {
+        if o >= b16.len() { break }
+        let hi = std.enc.hex_nibble(b16.byte(o)) ?? fail SshErr.InvalidFormat
+        let lo = std.enc.hex_nibble(b16.byte(o + 1)) ?? fail SshErr.InvalidFormat
+        ret.put_u8((hi << 4) | lo)?
+        continue(o + 2)
+    }
+    ret
+}
+
+/// `sshbuf_dtob64`: appends base64 of `b` to `b64`, wrapped at 70 columns if asked.
+pub fn SshBuf.dtob64(b: SshBuf, mut b64: SshBuf, wrap: bool) fails { SshErr } {
+    if b.len() == 0 { return }
+    let s = std.enc.base64_str(b.ptr(), std.enc.Base64.Standard)
+    if !wrap {
+        b64.put(s)?
+        return
+    }
+    for i in 0..s.len() {
+        b64.put_u8(s.byte(i))?
+        if i % 70 == 69 { b64.put_u8('\n')? }
+    }
+    if (s.len() - 1) % 70 != 69 { b64.put_u8('\n')? }
+}
+
+/// `sshbuf_dtob64_string`.
+pub fn SshBuf.dtob64_string(b: SshBuf, wrap: bool) -> str fails { SshErr } {
+    let tmp = SshBuf.new()
+    b.dtob64(mut tmp, wrap)?
+    std.text.from_utf8_lossy(tmp.ptr())
+}
+
+/// `sshbuf_b64tod`: appends the decoding of `b64`, ignoring whitespace.
+pub fn SshBuf.b64tod(mut b: SshBuf, b64: str) fails { SshErr } {
+    let packed = std.bytes.Bytes.new()
+    for i in 0..b64.len() {
+        let c = b64.byte(i)
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' { packed.push_byte(c) }
+    }
+    let raw = try { std.enc.base64_decode_vec(packed.view_of(), std.enc.Base64.Standard)? } catch {
+        std.Malformed { .. } => fail SshErr.InvalidFormat
+    }
+    packed.truncate_zeroize(0)
+    b.put(raw)?
+}
+
+/// `sshbuf_dtourlb64`: base64 in the URL-safe alphabet of RFC 4648, unpadded.
+pub fn SshBuf.dtourlb64(b: SshBuf, mut b64: SshBuf, wrap: bool) fails { SshErr } {
+    if b.len() == 0 { return }
+    let tmp = SshBuf.new()
+    b.dtob64(mut tmp, wrap)?
+    while tmp.len() > 1 && tmp.ptr()[tmp.len() - 1] == '=' {
+        tmp.consume_end(1)?
+    }
+    for i in 0..tmp.len() {
+        let c = tmp.ptr()[i]
+        if c == '+' { tmp.poke_u8(i, '-')? }
+        if c == '/' { tmp.poke_u8(i, '_')? }
+    }
+    b64.putb(tmp)?
+}
+
+/// `sshbuf_dup_string`: the contents, if the only NUL is the last byte.
+pub fn SshBuf.dup_string(b: SshBuf) -> Option<Vec<u8>> {
+    let s = b.ptr()
+    for i in 0..s.len {
+        if s[i] == 0u8 {
+            if i != s.len - 1 { return .None }
+            return .Some(s[0..i].to_vec())
+        }
+    }
+    .Some(s.to_vec())
+}
+
+/// `timingsafe_bcmp`: time depends on the length only.
+priv fn timingsafe_eq(a: [u8], b: [u8]) -> bool requires a.len == b.len {
+    let diff: u8 = 0
+    for i in 0..a.len {
+        diff = diff | (a[i] ^ b[i])
+    }
+    diff.black_box() == 0u8
+}
+
+/// `sshbuf_cmp`: compares `s` with the bytes at `offset`.
+pub fn SshBuf.cmp(b: SshBuf, offset: u64, s: [u8]) fails { SshErr } {
+    if offset > SSHBUF_SIZE_MAX || s.len > SSHBUF_SIZE_MAX || s.len == 0 { fail SshErr.InvalidArgument }
+    if offset + s.len > b.len() { fail SshErr.MessageIncomplete }
+    if !timingsafe_eq(b.ptr()[offset..offset + s.len], s) { fail SshErr.InvalidFormat }
+}
+
+/// `sshbuf_equals`.
+pub fn SshBuf.equals(a: SshBuf, other: SshBuf) fails { SshErr } {
+    if a.len() != other.len() { fail SshErr.MessageIncomplete }
+    if a.len() == 0 { return }
+    if !timingsafe_eq(a.ptr(), other.ptr()) { fail SshErr.InvalidFormat }
+}
+
+/// `sshbuf_find`: offset of the first `s` at or after `start_offset`.
+pub fn SshBuf.find(b: SshBuf, start_offset: u64, s: [u8]) -> u64 fails { SshErr } {
+    if start_offset > SSHBUF_SIZE_MAX || s.len > SSHBUF_SIZE_MAX || s.len == 0 { fail SshErr.InvalidArgument }
+    if start_offset > b.len() || start_offset + s.len > b.len() { fail SshErr.MessageIncomplete }
+    let p = b.ptr()
+    let at = std.bytes.find(p, start_offset, p.len, s)
+    if at == p.len { fail SshErr.InvalidFormat }
+    at
+}

@@ -1,0 +1,298 @@
+// Ported from OpenSSH's regress/unittests/sshbuf (public domain).
+namespace bssh
+
+priv fn x() -> Vec<u8> {
+    [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8, 0x00u8, 0x99u8]
+}
+
+priv fn holding(v: [u8]) -> SshBuf fails { SshErr } {
+    let b = SshBuf.new()
+    b.put(v)?
+    b
+}
+
+test "put, get and truncation" {
+    let b = holding(x()[0..5])?
+    assert b.len() == 5
+    assert b.get(4)? == x()[0..4].to_vec()
+    assert b.len() == 1
+    assert (try b.get(4)) == .Err(.MessageIncomplete)
+    assert b.len() == 1
+    b.set_max_size(4)?
+    assert (try b.put(x()[0..5])) == .Err(.NoBufferSpace)
+    assert b.len() == 1
+}
+
+test "integers are big endian and truncated reads consume nothing" {
+    let b = holding(x())?
+    assert b.get_u64()? == 0x1122334455667788u64
+    assert (try b.get_u64()) == .Err(.MessageIncomplete)
+    assert (try b.get_u32()) == .Err(.MessageIncomplete)
+    assert b.len() == 2
+    assert b.get_u16()? == 0x0099u16
+    assert (try b.get_u8()) == .Err(.MessageIncomplete)
+}
+
+test "integers put exactly and refuse to exceed the limit" {
+    let b = SshBuf.new()
+    b.set_max_size(8)?
+    b.put_u64(0x1122334455667788u64)?
+    assert b.ptr() == x()[0..8]
+    let small = SshBuf.new()
+    small.set_max_size(3)?
+    assert (try small.put_u32(1u32)) == .Err(.NoBufferSpace)
+    assert small.len() == 0
+}
+
+test "strings" {
+    let b = SshBuf.new()
+    b.put_string(x())?
+    assert b.len() == 14
+    assert b.peek_u32(0)? == 10u32
+    assert b.get_string()? == x()
+    assert b.len() == 0
+
+    let cut = SshBuf.new()
+    cut.put_string(x())?
+    cut.consume_end(1)?
+    assert (try cut.get_string()) == .Err(.MessageIncomplete)
+    assert cut.len() == 13
+
+    let giant = SshBuf.new()
+    giant.put_u32(0xffff_ffffu32)?
+    giant.put(x())?
+    assert (try giant.get_string()) == .Err(.StringTooLarge)
+    assert (try giant.get_cstring()) == .Err(.StringTooLarge)
+    assert giant.len() == 14
+}
+
+test "cstring allows a NUL only at the end" {
+    let embedded = SshBuf.new()
+    embedded.put_string(x())?
+    assert (try embedded.get_cstring()) == .Err(.InvalidFormat)
+    let trailing = SshBuf.new()
+    trailing.put_string(x()[0..9])?
+    assert trailing.get_cstring()? == x()[0..9].to_vec()
+}
+
+test "putb copies" {
+    let a = holding("blahblahblah")?
+    let b = SshBuf.new()
+    b.putb(a)?
+    SshBuf.free(move a)
+    assert b.ptr().to_vec() == std.bytes.of_str("blahblahblah")
+}
+
+priv fn mpint(v: [u8]) -> Vec<u8> fails { SshErr } {
+    let b = SshBuf.new()
+    b.put_bignum2_bytes(v)?
+    b.ptr().to_vec()
+}
+
+test "bignum2 encoding" {
+    let zero: Vec<u8> = [0u8, 0u8, 0u8, 0u8]
+    let simple: Vec<u8> = [0u8, 0u8, 0u8, 2u8, 1u8, 2u8]
+    let high: Vec<u8> = [0u8, 0u8, 0u8, 3u8, 0u8, 0x80u8, 9u8]
+    let none: Vec<u8> = []
+    assert mpint(none)? == zero
+    assert mpint([0u8, 0u8, 0u8])? == zero
+    assert mpint([1u8, 2u8])? == simple
+    assert mpint([0u8, 0u8, 1u8, 2u8])? == simple
+    assert mpint([0x80u8, 9u8])? == high
+    assert mpint([0u8, 0x80u8, 9u8])? == high
+}
+
+test "bignum2 decoding refuses negative and oversized values" {
+    let neg = SshBuf.new()
+    neg.put_string([0x80u8])?
+    assert (try neg.get_bignum2_bytes()) == .Err(.BignumIsNegative)
+    let big = SshBuf.new()
+    big.put_u32(2050u32)?
+    big.reserve(2050)?
+    assert (try big.get_bignum2_bytes()) == .Err(.BignumTooLarge)
+}
+
+test "peek and poke stay in range" {
+    let b = holding(x())?
+    assert b.peek_u64(0)? == 0x1122334455667788u64
+    assert b.peek_u64(2)? == 0x3344556677880099u64
+    assert (try b.peek_u64(3)) == .Err(.MessageIncomplete)
+    assert (try b.peek_u64(1000)) == .Err(.MessageIncomplete)
+    assert (try b.peek_u64(std.u64.MAX)) == .Err(.MessageIncomplete)
+    b.poke_u16(8, 0xabcdu16)?
+    assert b.peek_u16(8)? == 0xabcdu16
+    assert (try b.poke_u32(7, 0u32)) == .Err(.NoBufferSpace)
+    assert (try b.poke_u8(std.u64.MAX, 0u8)) == .Err(.NoBufferSpace)
+}
+
+test "consume from both ends" {
+    let b = holding(x()[0..4])?
+    b.consume(0)?
+    assert (try b.consume(5)) == .Err(.MessageIncomplete)
+    b.consume(1)?
+    assert b.ptr()[0] == 0x22u8
+    b.consume_end(2)?
+    assert b.ptr() == x()[1..2]
+    assert (try b.consume_end(2)) == .Err(.MessageIncomplete)
+    b.consume(1)?
+    assert b.len() == 0
+}
+
+test "a limited buffer is compacted to make room" {
+    let b = SshBuf.new()
+    b.set_max_size(1223)?
+    assert b.avail() == 1223
+    b.reserve(1223)?
+    assert b.avail() == 0
+    assert (try b.reserve(1)) == .Err(.NoBufferSpace)
+    b.consume(223)?
+    assert b.len() == 1000
+    assert b.avail() == 223
+    assert (try b.reserve(224)) == .Err(.NoBufferSpace)
+    b.reserve(223)?
+    assert b.len() == 1223
+    b.set_max_size(4096)?
+    assert b.avail() == 4096 - 1223
+    b.reset()
+    assert b.len() == 0
+}
+
+test "read-only buffers refuse writes" {
+    let b = SshBuf.from(x())?
+    assert b.avail() == 0
+    assert (try b.put_u8(1u8)) == .Err(.BufferReadOnly)
+    assert (try b.poke_u8(0, 1u8)) == .Err(.BufferReadOnly)
+    assert (try b.set_max_size(100)) == .Err(.BufferReadOnly)
+    assert b.get_u8()? == 0x11u8
+}
+
+test "froms and consume_upto_child" {
+    let b = SshBuf.new()
+    b.put_string("inner")?
+    b.put_u8(7u8)?
+    let parent = SshBuf.fromb(b)?
+    let child = b.froms()?
+    assert child.ptr().to_vec() == std.bytes.of_str("inner")
+    assert b.get_u8()? == 7u8
+    let rest = SshBuf.fromb(parent)?
+    rest.consume(4)?
+    parent.consume_upto_child(rest)?
+    assert parent.len() == rest.len()
+}
+
+test "nul-terminated strings" {
+    let b = holding([0x61u8, 0x62u8, 0u8, 0x63u8])?
+    assert b.get_nulterminated_string(8)? == [0x61u8, 0x62u8].to_vec()
+    assert (try b.get_nulterminated_string(8)) == .Err(.MessageIncomplete)
+    assert (try b.get_nulterminated_string(1)) == .Err(.InvalidFormat)
+}
+
+test "hex" {
+    let b = SshBuf.new()
+    b.put_u32(0x12345678u32)?
+    assert b.dtob16() == "12345678"
+    assert SshBuf.b16tod("12345678")?.ptr() == b.ptr()
+    assert (try SshBuf.b16tod("123")).is_err()
+    assert (try SshBuf.b16tod("zz")).is_err()
+}
+
+priv fn b64(v: [u8]) -> str fails { SshErr } { holding(v)?.dtob64_string(false)? }
+
+priv fn unb64(s: str) -> Vec<u8> fails { SshErr } {
+    let b = SshBuf.new()
+    b.b64tod(s)?
+    b.ptr().to_vec()
+}
+
+test "base64" {
+    assert b64([0x11u8])? == "EQ=="
+    assert b64([0x11u8, 0x22u8])? == "ESI="
+    assert b64([0x11u8, 0x22u8, 0x33u8])? == "ESIz"
+    assert unb64("0A==")? == [0xd0u8].to_vec()
+    assert unb64("0A8=")? == [0xd0u8, 0x0fu8].to_vec()
+    assert unb64("0A/Q\nDw==\n")? == [0xd0u8, 0x0fu8, 0xd0u8, 0x0fu8].to_vec()
+    assert (try unb64("!!!!")).is_err()
+}
+
+test "base64 wraps at 70 columns" {
+    let b = SshBuf.new()
+    b.reserve(100)?
+    let text = b.dtob64_string(true)?
+    assert text.len() == 136 + 2
+    assert text.byte(70) == '\n'
+    assert text.byte(137) == '\n'
+}
+
+priv fn url(v: [u8]) -> str fails { SshErr } {
+    let out = SshBuf.new()
+    holding(v)?.dtourlb64(mut out, false)?
+    std.text.from_utf8_lossy(out.ptr())
+}
+
+test "url-safe base64" {
+    assert url("hello")? == "aGVsbG8"
+    assert url([0xffu8, 0xffu8, 0xffu8])? == "____"
+    assert url([0xfbu8])? == "-w"
+}
+
+test "dup_string" {
+    assert holding("quad1")?.dup_string() == .Some(std.bytes.of_str("quad1"))
+    let b = holding("quad1")?
+    b.put_u8(0u8)?
+    assert b.dup_string() == .Some(std.bytes.of_str("quad1"))
+    b.put("quad2")?
+    assert b.dup_string() == .None
+}
+
+test "cmp, find and equals" {
+    let b = holding("imploring ping silence ping over")?
+    b.cmp(0, "imploring")?
+    assert (try b.cmp(0, "implored")) == .Err(.InvalidFormat)
+    b.cmp(28, "over")?
+    assert (try b.cmp(28, "overt")) == .Err(.MessageIncomplete)
+    assert (try b.cmp(1000, "silence")) == .Err(.MessageIncomplete)
+    assert b.find(3, "ping")? == 10
+    assert b.find(11, "ping")? == 23
+    assert (try b.find(28, "rove")) == .Err(.InvalidFormat)
+    assert (try b.find(32, "ping")) == .Err(.MessageIncomplete)
+
+    let hello = holding("hello")?
+    hello.equals(holding("hello")?)?
+    assert (try hello.equals(holding("world")?)) == .Err(.InvalidFormat)
+    assert (try hello.equals(holding("hell")?)) == .Err(.MessageIncomplete)
+}
+
+// Every reader, fed arbitrary bytes, returns a value or an error and never traps.
+test "hostile input never traps" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..500 {
+        let n = rng.next() % 24
+        let raw: Vec<u8> = []
+        for _ in 0..n {
+            // Mostly small values, so length prefixes are sometimes plausible.
+            let r = rng.next()
+            raw.push(if r % 3 == 0 { (r >> 8 & 0xff).to_u8() } else { (r >> 8 & 3).to_u8() })
+        }
+        let b = SshBuf.from(raw)?
+        let far = rng.next()
+        let _ = try b.peek_u64(far)
+        let _ = try b.peek_string()
+        let _ = try b.cmp(far, "x")
+        let _ = try b.find(far, "x")
+        let _ = try b.consume_end(far)
+        match rng.next() % 6 {
+            0 => { let _ = try b.get_string() }
+            1 => { let _ = try b.get_cstring() }
+            2 => { let _ = try b.get_bignum2_bytes() }
+            3 => { let _ = try b.get_nulterminated_string(far) }
+            4 => { let _ = try b.froms() }
+            _ => { let _ = try b.get(far) }
+        }
+        let w = SshBuf.new()
+        let _ = try w.set_max_size(rng.next() % 32)
+        let _ = try w.put_string(raw)
+        let _ = try w.put_bignum2_bytes(raw)
+        let _ = try w.reserve(far)
+        assert w.len() <= w.max_size()
+    }
+}
