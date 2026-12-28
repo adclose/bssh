@@ -46,37 +46,49 @@ pub fn SshBuf.b16tod(b16: str) -> SshBuf fails { SshErr } {
 /// `sshbuf_dtob64`: appends base64 of `b` to `b64`, wrapped at 70 columns if asked.
 pub fn SshBuf.dtob64(b: SshBuf, mut b64: SshBuf, wrap: bool) fails { SshErr } {
     if b.len() == 0 { return }
-    let s = std.enc.base64_str(b.ptr(), std.enc.Base64.Standard)
+    let n = std.enc.base64_encoded_len(b.len(), std.enc.Base64.Standard)
+    let s = zero_vec(n)
+    defer std.mem.volatile_zero(mut s)
+    let _ = std.enc.base64_encode_into(b.ptr(), std.enc.Base64.Standard, mut s)
     if !wrap {
         b64.put(s)?
         return
     }
-    for i in 0..s.len() {
-        b64.put_u8(s.byte(i))?
+    for i in 0..n {
+        b64.put_u8(s[i])?
         if i % 70 == 69 { b64.put_u8('\n')? }
     }
-    if (s.len() - 1) % 70 != 69 { b64.put_u8('\n')? }
+    if (n - 1) % 70 != 69 { b64.put_u8('\n')? }
 }
 
-/// `sshbuf_dtob64_string`.
+/// `sshbuf_dtob64_string`. The result is a plain string, which cannot be wiped:
+/// for secrets use `dtob64`.
 pub fn SshBuf.dtob64_string(b: SshBuf, wrap: bool) -> str fails { SshErr } {
     let tmp = SshBuf.new()
     b.dtob64(mut tmp, wrap)?
     std.text.from_utf8_lossy(tmp.ptr())
 }
 
+priv fn zero_vec(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0u8) }
+    v
+}
+
 /// `sshbuf_b64tod`: appends the decoding of `b64`, ignoring whitespace.
-pub fn SshBuf.b64tod(mut b: SshBuf, b64: str) fails { SshErr } {
-    let packed = std.bytes.Bytes.new()
-    for i in 0..b64.len() {
-        let c = b64.byte(i)
-        if c != ' ' && c != '\t' && c != '\r' && c != '\n' { packed.push_byte(c) }
+pub fn SshBuf.b64tod(mut b: SshBuf, b64: [u8]) fails { SshErr } {
+    let packed: Vec<u8> = Vec.with_capacity(b64.len)
+    defer std.mem.volatile_zero(mut packed)
+    for i in 0..b64.len {
+        let c = b64[i]
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' { packed.push(c) }
     }
-    let raw = try { std.enc.base64_decode_vec(packed.view_of(), std.enc.Base64.Standard)? } catch {
+    let raw = zero_vec(packed.len())
+    defer std.mem.volatile_zero(mut raw)
+    let n = try { std.enc.base64_decode_into(packed, std.enc.Base64.Standard, mut raw)? } catch {
         std.Malformed { .. } => fail SshErr.InvalidFormat
     }
-    packed.truncate_zeroize(0)
-    b.put(raw)?
+    b.put(raw[0..n])?
 }
 
 /// `sshbuf_dtourlb64`: base64 in the URL-safe alphabet of RFC 4648, unpadded.

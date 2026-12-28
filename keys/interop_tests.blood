@@ -495,21 +495,14 @@ V00EO0m/nZRCiZuzC3IfccJSE=
 -----END OPENSSH PRIVATE KEY-----
 "#
 
-priv fn locked(file: str) -> bool needs { Ossl } fails { bssh.SshErr } {
-    try {
-        let (_, _) = Key.from_private_file(file)?
-        false
-    } catch {
-        KeyErr.KeyEncrypted => true
-        KeyErr.KeyInvalid | KeyErr.CryptoError => false
-        KeyErr.KeyTypeUnknown | KeyErr.KeyTypeMismatch => false
-        KeyErr.NoPrivateKey | KeyErr.SignatureInvalid | KeyErr.UnexpectedTrailingData => false
-        _ => ?
-    }
-}
-
-test "a passphrase-protected key file is refused" {
+test "a passphrase-protected key from ssh-keygen (aes256-ctr)" {
     provide { Ossl } {
-        assert locked(OPENSSH_LOCKED)?
+        let refused: Option<(Key, Vec<u8>)> = try Key.from_private_file(OPENSSH_LOCKED)
+        assert refused.is_none()
+        let wrong: Option<(Key, Vec<u8>)> = try Key.from_encrypted_private_file(OPENSSH_LOCKED, "test-passphrasE")
+        assert wrong.is_none()
+        let (key, comment) = Key.from_encrypted_private_file(OPENSSH_LOCKED, "test-passphrase")?
+        assert key.has_private()
+        assert comment == std.bytes.of_str("x")
     }
 }

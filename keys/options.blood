@@ -1,0 +1,399 @@
+// Translated to Blood from OpenSSH's auth-options.c, and the option helpers in misc.c
+// (openssh-portable ff2488f5). Unofficial. The original notices are in NOTICES.
+
+namespace sshkey
+
+const ENV_MAX: u64 = 1024
+const PERMIT_MAX: u64 = 4096
+const HOST_MAX: u64 = 1025
+
+pub enum OptionErr {
+    Bad { reason: str },
+}
+
+priv fn bad(reason: str) fails { OptionErr } {
+    fail OptionErr.Bad { reason: reason.clone() }
+}
+
+/// `struct sshauthopt`: what an `authorized_keys` line or a certificate allows.
+/// The caller enforces it; nothing here does.
+pub struct AuthOptions {
+    permit_port_forwarding: bool,
+    permit_agent_forwarding: bool,
+    permit_x11_forwarding: bool,
+    permit_pty: bool,
+    permit_user_rc: bool,
+    restricted: bool,
+    /// Seconds since 1970, or 0 for no expiry.
+    valid_before: u64,
+    cert_authority: bool,
+    cert_principals: Option<Vec<u8>>,
+    /// `any`, or a device number.
+    force_tun_device: Option<Vec<u8>>,
+    force_command: Option<Vec<u8>>,
+    /// `NAME=value`, first definition of each name.
+    env: Vec<Vec<u8>>,
+    permit_open: Vec<Vec<u8>>,
+    permit_listen: Vec<Vec<u8>>,
+    require_verify: bool,
+    no_require_user_presence: bool,
+    /// The `from=` pattern list of a key line.
+    from_hosts: Option<Vec<u8>>,
+    /// The `source-address` of a certificate.
+    source_address: Option<Vec<u8>>,
+}
+
+priv fn AuthOptions.with_permits(all: bool) -> AuthOptions {
+    AuthOptions {
+        permit_port_forwarding: all, permit_agent_forwarding: all,
+        permit_x11_forwarding: all, permit_pty: all, permit_user_rc: all,
+        restricted: false, valid_before: 0, cert_authority: false,
+        cert_principals: Option<Vec<u8>>.None, force_tun_device: Option<Vec<u8>>.None,
+        force_command: Option<Vec<u8>>.None, env: [], permit_open: [], permit_listen: [],
+        require_verify: false, no_require_user_presence: false,
+        from_hosts: Option<Vec<u8>>.None, source_address: Option<Vec<u8>>.None,
+    }
+}
+
+priv fn lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+}
+
+/// Whether `s` has `word` (lowercase) at `at`, ignoring case.
+priv fn has_word(s: [u8], at: u64, word: str) -> bool {
+    if at > s.len || word.len() > s.len - at { return false }
+    for i in 0..word.len() {
+        if lower(s[at + i]) != word.byte(i) { return false }
+    }
+    true
+}
+
+/// `opt_flag`: whether the flag is at `at`, its value, and where it ends.
+priv fn flag(s: [u8], at: u64, word: str, allow_no: bool) -> Option<(bool, u64)> {
+    let negated = allow_no && has_word(s, at, "no-")
+    let start = if negated { at + 3 } else { at }
+    if !has_word(s, start, word) { return .None }
+    .Some((!negated, start + word.len()))
+}
+
+/// `opt_match`: where the value of `term=` begins.
+priv fn value_of(s: [u8], at: u64, term: str) -> Option<u64> {
+    if !has_word(s, at, term) { return .None }
+    let after = at + term.len()
+    if after >= s.len || s[after] != '=' { return .None }
+    .Some(after + 1)
+}
+
+/// `opt_dequote`: the quoted string at `at`, and where it ends.
+priv fn dequote(s: [u8], at: u64) -> (Vec<u8>, u64) fails { OptionErr } {
+    if at >= s.len || s[at] != '"' { bad("missing start quote")? }
+    let out: Vec<u8> = []
+    let i = at + 1
+    while i < s.len && s[i] != '"' {
+        if s[i] == '\\' && i + 1 < s.len && s[i + 1] == '"' { i += 1 }
+        out.push(s[i])
+        i += 1
+    }
+    if i >= s.len { bad("missing end quote")? }
+    (out, i + 1)
+}
+
+priv fn digits(s: [u8], from: u64, count: u64) -> u64 fails { OptionErr } requires from <= s.len && count <= s.len - from && count <= 8 {
+    let v: u64 = 0
+    for i in from..from + count {
+        if s[i] < '0' || s[i] > '9' { bad("invalid expires time")? }
+        v = v * 10 + (s[i] - '0').to_u64()
+    }
+    v
+}
+
+/// Days from 1970-01-01 to the given date, for years from 1970.
+priv fn epoch_days(year: u64, month: u64, day: u64) -> u64 requires year >= 1970 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= 31 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// `parse_absolute_time`, for UTC only: `YYYYMMDD[HHMM[SS]]` then `Z` or `UTC`.
+/// OpenSSH reads a time without a suffix as local time; this package has no time
+/// zone, so it refuses one rather than guess.
+pub fn parse_utc_time(s: [u8]) -> u64 fails { OptionErr } {
+    let len = if s.len > 1 && has_word(s, s.len - 1, "z") {
+        s.len - 1
+    } else if s.len > 3 && has_word(s, s.len - 3, "utc") {
+        s.len - 3
+    } else {
+        bad("expiry time must end in Z or UTC")?
+        0u64
+    }
+    if len != 8 && len != 12 && len != 14 { bad("invalid expires time")? }
+    let year = digits(s, 0, 4)?
+    let month = digits(s, 4, 2)?
+    let day = digits(s, 6, 2)?
+    let hour = if len >= 12 { digits(s, 8, 2)? } else { 0 }
+    let minute = if len >= 12 { digits(s, 10, 2)? } else { 0 }
+    let second = if len == 14 { digits(s, 12, 2)? } else { 0 }
+    if year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 {
+        bad("invalid expires time")?
+    }
+    epoch_days(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+}
+
+priv fn name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// The length of `NAME` in a valid `NAME=value`.
+priv fn env_name_len(v: [u8]) -> u64 fails { OptionErr } {
+    let n = loop (i: u64 = 0) {
+        if i >= v.len || !name_byte(v[i]) { break i }
+        continue(i + 1)
+    }
+    if n == 0 || n >= v.len || v[n] != '=' { bad("invalid environment string")? }
+    n
+}
+
+/// Checks `host:port` or `[host]:port`, with `/` also accepted as the separator.
+/// Ports are numbers or `*`; service names are refused.
+priv fn check_permit(v: [u8]) fails { OptionErr } {
+    let sep = if v.len > 0 && v[0] == '[' {
+        let close = loop (i: u64 = 1) {
+            if i >= v.len || v[i] == ']' { break i }
+            continue(i + 1)
+        }
+        if close >= v.len { bad("invalid permission hostname")? }
+        close + 1
+    } else {
+        loop (i: u64 = 0) {
+            if i >= v.len || v[i] == ':' || v[i] == '/' { break i }
+            continue(i + 1)
+        }
+    }
+    if sep >= HOST_MAX { bad("invalid permission hostname")? }
+    if sep >= v.len || (v[sep] != ':' && v[sep] != '/') { bad("invalid permission port")? }
+    let port = v[sep + 1..v.len]
+    if port.len == 1 && port[0] == '*' { return }
+    if port.len == 0 || port.len > 5 { bad("invalid permission port")? }
+    let number: u64 = 0
+    for c in port {
+        if c < '0' || c > '9' { bad("invalid permission port")? }
+        number = number * 10 + (c - '0').to_u64()
+    }
+    if number == 0 || number > 65535 { bad("invalid permission port")? }
+}
+
+priv fn check_tunnel(v: [u8]) fails { OptionErr } {
+    if v.len == 3 && has_word(v, 0, "any") { return }
+    if v.len == 0 || v.len > 9 { bad("invalid tun device")? }
+    for c in v {
+        if c < '0' || c > '9' { bad("invalid tun device")? }
+    }
+}
+
+priv fn ends_options(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// `sshauthopt_parse`: the options field of an `authorized_keys` line.
+pub fn AuthOptions.parse(opts: [u8]) -> AuthOptions fails { OptionErr } {
+    let o = AuthOptions.with_permits(true)
+    let at: u64 = 0
+    while at < opts.len && !ends_options(opts[at]) {
+        if flag(opts, at, "restrict", false) is .Some((_, end)) {
+            o.restricted = true
+            o.permit_port_forwarding = false
+            o.permit_agent_forwarding = false
+            o.permit_x11_forwarding = false
+            o.permit_pty = false
+            o.permit_user_rc = false
+            at = end
+        } else if flag(opts, at, "cert-authority", false) is .Some((on, end)) {
+            o.cert_authority = on
+            at = end
+        } else if flag(opts, at, "port-forwarding", true) is .Some((on, end)) {
+            o.permit_port_forwarding = on
+            at = end
+        } else if flag(opts, at, "agent-forwarding", true) is .Some((on, end)) {
+            o.permit_agent_forwarding = on
+            at = end
+        } else if flag(opts, at, "x11-forwarding", true) is .Some((on, end)) {
+            o.permit_x11_forwarding = on
+            at = end
+        } else if flag(opts, at, "touch-required", true) is .Some((on, end)) {
+            o.no_require_user_presence = !on
+            at = end
+        } else if flag(opts, at, "verify-required", true) is .Some((on, end)) {
+            o.require_verify = on
+            at = end
+        } else if flag(opts, at, "pty", true) is .Some((on, end)) {
+            o.permit_pty = on
+            at = end
+        } else if flag(opts, at, "user-rc", true) is .Some((on, end)) {
+            o.permit_user_rc = on
+            at = end
+        } else if value_of(opts, at, "command") is .Some(start) {
+            if o.force_command.is_some() { bad("multiple \"command\" clauses")? }
+            let (v, end) = dequote(opts, start)?
+            o.force_command = .Some(v)
+            at = end
+        } else if value_of(opts, at, "principals") is .Some(start) {
+            if o.cert_principals.is_some() { bad("multiple \"principals\" clauses")? }
+            let (v, end) = dequote(opts, start)?
+            o.cert_principals = .Some(v)
+            at = end
+        } else if value_of(opts, at, "from") is .Some(start) {
+            if o.from_hosts.is_some() { bad("multiple \"from\" clauses")? }
+            let (v, end) = dequote(opts, start)?
+            o.from_hosts = .Some(v)
+            at = end
+        } else if value_of(opts, at, "expiry-time") is .Some(start) {
+            let (v, end) = dequote(opts, start)?
+            let time = parse_utc_time(v)?
+            if time == 0 { bad("invalid expires time")? }
+            if o.valid_before == 0 || time < o.valid_before { o.valid_before = time }
+            at = end
+        } else if value_of(opts, at, "environment") is .Some(start) {
+            if o.env.len() > ENV_MAX { bad("too many environment strings")? }
+            let (v, end) = dequote(opts, start)?
+            let n = env_name_len(v)?
+            let seen = false
+            for e in o.env {
+                if e.len() > n && e[0..n + 1].to_vec() == v[0..n + 1].to_vec() { seen = true }
+            }
+            if !seen { o.env.push(v) }
+            at = end
+        } else if value_of(opts, at, "permitopen") is .Some(start) {
+            if o.permit_open.len() > PERMIT_MAX { bad("too many permission directives")? }
+            let (v, end) = dequote(opts, start)?
+            check_permit(v)?
+            o.permit_open.push(v)
+            at = end
+        } else if value_of(opts, at, "permitlisten") is .Some(start) {
+            if o.permit_listen.len() > PERMIT_MAX { bad("too many permission directives")? }
+            let (v, end) = dequote(opts, start)?
+            // A bare port means any listen host.
+            let colon = loop (i: u64 = 0) {
+                if i >= v.len() || v[i] == ':' { break i }
+                continue(i + 1)
+            }
+            let full: Vec<u8> = []
+            if colon == v.len() {
+                full.push('*')
+                full.push(':')
+            }
+            for c in v { full.push(c) }
+            check_permit(full)?
+            o.permit_listen.push(full)
+            at = end
+        } else if value_of(opts, at, "tunnel") is .Some(start) {
+            let (v, end) = dequote(opts, start)?
+            check_tunnel(v)?
+            o.force_tun_device = .Some(v)
+            at = end
+        }
+        if at >= opts.len || ends_options(opts[at]) { break }
+        // Anything but a comma here is an unknown option.
+        if opts[at] != ',' { bad("unknown key option")? }
+        at += 1
+        if at >= opts.len { bad("unexpected end-of-options")? }
+    }
+    o
+}
+
+/// One `authorized_keys` line: options, key and comment.
+pub struct AuthorizedKey {
+    options: AuthOptions,
+    key: Key,
+    comment: Vec<u8>,
+}
+
+/// Where the first unquoted blank at or after `from` is.
+priv fn field_end(s: [u8], from: u64) -> u64 {
+    let quoted = false
+    let i = from
+    while i < s.len {
+        if s[i] == '\\' && i + 1 < s.len && s[i + 1] == '"' {
+            i += 2
+        } else {
+            if s[i] == '"' { quoted = !quoted }
+            if !quoted && ends_options(s[i]) { break }
+            i += 1
+        }
+    }
+    i
+}
+
+priv fn past_blanks(s: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= s.len || !(ends_options(s[i]) || s[i] == '\r' || s[i] == '\n') { break i }
+        continue(i + 1)
+    }
+}
+
+/// Reads an `authorized_keys` line. Comment and empty lines are an error.
+pub fn AuthorizedKey.parse(line: str) -> AuthorizedKey needs { Ossl } fails { KeyErr, bssh.SshErr, OptionErr } {
+    let s = std.bytes.of_str(line)
+    let start = past_blanks(s, 0)
+    if start >= s.len() || s[start] == '#' { bad("no key on this line")? }
+    let first_end = field_end(s, start)
+    let first = s[start..first_end]
+    let is_type: Option<(KeyType, bool)> = try parse_name(first)
+    let key_start = if is_type.is_some() { start } else { past_blanks(s, first_end) }
+    let options = if is_type.is_some() {
+        AuthOptions.with_permits(true)
+    } else {
+        AuthOptions.parse(first)?
+    }
+    let rest = std.text.from_utf8_lossy(s[key_start..s.len()])
+    let key = Key.from_line(rest)?
+    let name_end = word_end(rest, 0)
+    let data_end = word_end(rest, skip_blank(rest, name_end))
+    let after = std.bytes.of_str(rest)
+    let from = past_blanks(after, data_end)
+    let to = loop (i: u64 = after.len()) {
+        if i <= from || !(ends_options(after[i - 1]) || after[i - 1] == '\r' || after[i - 1] == '\n') { break i }
+        continue(i - 1)
+    }
+    AuthorizedKey { options, key, comment: after[from..to].to_vec() }
+}
+
+/// `sshauthopt_from_cert` and `cert_option_list`. Unknown extensions are ignored;
+/// an unknown critical option refuses the certificate, as it must.
+pub fn Key.cert_auth_options(k: Key) -> AuthOptions fails { KeyErr, bssh.SshErr, OptionErr } {
+    let .Some(c) = k.certificate() else { fail KeyErr.CertInvalid }
+    if c.kind != .User { fail KeyErr.CertInvalid }
+    let o = AuthOptions.with_permits(false)
+
+    let ext = bssh.SshBuf.from(c.extensions)?
+    while ext.len() != 0 {
+        let name = ext.get_cstring()?
+        ext.skip_string()?
+        if name == std.bytes.of_str("no-touch-required") { o.no_require_user_presence = true }
+        if name == std.bytes.of_str("permit-X11-forwarding") { o.permit_x11_forwarding = true }
+        if name == std.bytes.of_str("permit-agent-forwarding") { o.permit_agent_forwarding = true }
+        if name == std.bytes.of_str("permit-port-forwarding") { o.permit_port_forwarding = true }
+        if name == std.bytes.of_str("permit-pty") { o.permit_pty = true }
+        if name == std.bytes.of_str("permit-user-rc") { o.permit_user_rc = true }
+    }
+
+    let critical = bssh.SshBuf.from(c.critical)?
+    while critical.len() != 0 {
+        let name = critical.get_cstring()?
+        let data = critical.froms()?
+        if name == std.bytes.of_str("verify-required") {
+            o.require_verify = true
+        } else if name == std.bytes.of_str("force-command") {
+            if o.force_command.is_some() { bad("multiple force-command options")? }
+            o.force_command = .Some(data.get_cstring()?)
+        } else if name == std.bytes.of_str("source-address") {
+            if o.source_address.is_some() { bad("multiple source-address options")? }
+            o.source_address = .Some(data.get_cstring()?)
+        } else {
+            bad("unsupported critical option")?
+        }
+        if data.len() != 0 { bad("trailing data in a certificate option")? }
+    }
+    o
+}

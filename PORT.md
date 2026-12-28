@@ -38,6 +38,5 @@ The client programs, agent and key tools are out of scope unless asked for.
 ## Status
 
 Stage 1 translated 2026-12-28 on macOS arm64: `blood test` (21 tests), `check` and `lint` pass.
-Stage 2 (`keys/`) translated 2026-12-28: plain keys, signatures, public lines and unencrypted
-private files, interoperating with OpenSSH 10.7p1. Not done from stage 2: certificates, passphrase
-encryption and `authorized_keys` options. Stage 3 has not started.
+Stage 2 (`keys/`) translated 2026-12-28, including certificates, passphrase-protected key files and
+`authorized_keys` options, interoperating with OpenSSH 10.7p1. Stage 3 has not started.

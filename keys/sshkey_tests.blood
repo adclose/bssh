@@ -48,7 +48,7 @@ priv fn exercise(t: KeyType) needs { Ossl } fails { KeyErr, bssh.SshErr } {
     longer.push(0u8)
     assert rejects(public, longer, "data")
 
-    let (again, comment) = Key.from_private_file(key.to_private_file("me@host")?)?
+    let (again, comment) = Key.from_private_file(key.to_private_file("me@host")?.view_of())?
     assert again.equal(key)
     assert comment == std.bytes.of_str("me@host")
     again.verify(again.sign("x")?, "x")?

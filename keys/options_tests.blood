@@ -1,0 +1,92 @@
+// Cases follow OpenSSH's regress/unittests/authopt (public domain).
+namespace sshkey
+
+priv fn rejected(s: str) -> bool {
+    let r: Option<AuthOptions> = try AuthOptions.parse(s)
+    r.is_none()
+}
+
+priv fn text(v: Option<Vec<u8>>) -> str {
+    match v { .Some(b) => std.text.from_utf8_lossy(b), .None => "-" }
+}
+
+test "flags" {
+    let none = AuthOptions.parse("")?
+    assert none.permit_pty && none.permit_port_forwarding && !none.restricted
+    let r = AuthOptions.parse("restrict,PTY")?
+    assert r.restricted && r.permit_pty && !r.permit_port_forwarding && !r.permit_user_rc
+    let n = AuthOptions.parse("no-pty,no-port-forwarding,cert-authority,verify-required")?
+    assert !n.permit_pty && !n.permit_port_forwarding && n.cert_authority && n.require_verify
+    assert AuthOptions.parse("no-touch-required")?.no_require_user_presence
+}
+
+test "values" {
+    let o = AuthOptions.parse(r#"command="echo \"hi\"",from="*.example.com",principals="a,b""#)?
+    assert text(o.force_command) == r#"echo "hi""#
+    assert text(o.from_hosts) == "*.example.com"
+    assert text(o.cert_principals) == "a,b"
+    let e = AuthOptions.parse(r#"environment="A=1",environment="B=2",environment="A=3""#)?
+    assert e.env.len() == 2 && e.env[0] == std.bytes.of_str("A=1")
+    let p = AuthOptions.parse(r#"permitopen="host:80",permitopen="[::1]:*",permitlisten="8080""#)?
+    assert p.permit_open.len() == 2
+    assert p.permit_listen[0] == std.bytes.of_str("*:8080")
+}
+
+test "expiry times" {
+    assert parse_utc_time("19700101Z")? == 0
+    assert parse_utc_time("20260101Z")? == 1767225600
+    assert parse_utc_time("20240229120000UTC")? == 1709208000
+    let o = AuthOptions.parse(r#"expiry-time="20300101Z",expiry-time="20260101Z""#)?
+    assert o.valid_before == 1767225600
+    // Local time is refused rather than guessed.
+    assert rejected(r#"expiry-time="20260101""#)
+    assert rejected(r#"expiry-time="20261301Z""#)
+}
+
+test "bad options are refused" {
+    assert rejected("ptyx")
+    assert rejected("unknown")
+    assert rejected("pty,")
+    assert rejected(r#"command="a",command="b""#)
+    assert rejected(r#"command="a"#)
+    assert rejected("command=a")
+    assert rejected(r#"environment="=x""#)
+    assert rejected(r#"permitopen="host""#)
+    assert rejected(r#"permitopen="host:0""#)
+    assert rejected(r#"permitopen="host:99999""#)
+    assert rejected(r#"tunnel="x""#)
+}
+
+test "authorized_keys lines" {
+    provide { Ossl } {
+        let key = Key.generate(.Mldsa44Ed25519)?
+        let line = key.to_line()?
+        let plain = AuthorizedKey.parse("$line me@host\n")?
+        assert plain.key.equal(key) && plain.comment == std.bytes.of_str("me@host")
+        assert plain.options.permit_pty
+        let with = AuthorizedKey.parse("  no-pty,command=\"a b\" $line two words")?
+        assert with.key.equal(key) && !with.options.permit_pty
+        assert text(with.options.force_command) == "a b"
+        assert with.comment == std.bytes.of_str("two words")
+        for bad_line in ["", "# comment", "no-pty", "ssh-rsa AAAAB3NzaC1yc2E="] {
+            let r: Option<AuthorizedKey> = try AuthorizedKey.parse(bad_line)
+            assert r.is_none()
+        }
+    }
+}
+
+test "hostile option strings never trap" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let pieces = ["command=", "from=", "\"", "\\", ",", " ", "no-", "pty", "permitopen=", "expiry-time=", "Z", "[", "]", ":", "/", "1", "environment=", "="]
+    for _ in 0..3000 {
+        let s: Vec<u8> = []
+        for _ in 0..rng.below(14) {
+            let piece = pieces[rng.below(18)]
+            for i in 0..piece.len() { s.push(piece.byte(i)) }
+        }
+        let parsed: Option<AuthOptions> = try AuthOptions.parse(s)
+        // Whatever is accepted keeps the permission lists within bounds.
+        if parsed is .Some(o) { assert o.env.len() <= s.len() && o.permit_open.len() <= s.len() }
+    }
+    assert !rejected("pty")
+}

@@ -34,7 +34,8 @@ pub const SSHBUF_SLACK_DIV: u64 = 2
 /// A byte queue: appended at the end, consumed from the front.
 ///
 /// C's parent and child buffers do not exist here; `froms` and `fromb` copy.
-/// Call `free` to wipe a buffer that held secrets.
+/// Nothing is wiped automatically: call `wipe` or `free` on a buffer that held
+/// secrets, preferably with `defer b.wipe()` as soon as it is made.
 pub struct SshBuf {
     priv d: std.bytes.Bytes,
     priv off: u64,
@@ -58,9 +59,16 @@ pub fn SshBuf.from(blob: [u8]) -> SshBuf fails { SshErr } {
 /// `sshbuf_fromb`: a read-only copy of the unconsumed contents.
 pub fn SshBuf.fromb(b: SshBuf) -> SshBuf fails { SshErr } { SshBuf.from(b.ptr())? }
 
+/// Wipes the whole allocation, including consumed bytes, and empties the
+/// buffer. Works on read-only buffers too.
+pub fn SshBuf.wipe(mut b: SshBuf) {
+    b.d.zeroize()
+    b.off = 0
+}
+
 /// `sshbuf_free`: wipes the contents and releases the buffer.
 pub fn SshBuf.free(move b: SshBuf) {
-    b.d.truncate_zeroize(0)
+    b.d.zeroize()
 }
 
 /// `sshbuf_reset`.
@@ -69,8 +77,7 @@ pub fn SshBuf.reset(mut b: SshBuf) {
         b.off = b.d.len()
         return
     }
-    b.d.truncate_zeroize(0)
-    b.off = 0
+    b.wipe()
 }
 
 /// `sshbuf_len`: unconsumed bytes.
@@ -129,7 +136,7 @@ pub fn SshBuf.allocate(mut b: SshBuf, len: u64) fails { SshErr } {
     let rounded = (grown + SSHBUF_SIZE_INC - 1) / SSHBUF_SIZE_INC * SSHBUF_SIZE_INC
     let fresh = std.bytes.Bytes.with_capacity(std.num.max(std.num.min(rounded, max_alloc), need))
     fresh.push_bytes(b.d.view_of())
-    b.d.truncate_zeroize(0)
+    b.d.zeroize()
     b.d = move fresh
 }
 

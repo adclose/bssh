@@ -1,0 +1,154 @@
+namespace sshkey
+
+// 2027-01-01, inside the validity of the test certificates.
+const NOW: u64 = 1798761600
+
+priv fn refused(k: Key, want: CertType, time: u64, name: str) -> bool {
+    let r: Option<()> = try k.check_authority(want, time, .Some(name.clone()), false)
+    r.is_none()
+}
+
+priv fn user_cert(line: str) needs { Ossl } fails { KeyErr, bssh.SshErr, OptionErr } {
+    let k = Key.from_line(line)?
+    let ca = Key.from_line(CA_PUB)?
+    assert k.is_cert()
+    assert k.to_line()?.len() > 0 && line.starts_with(k.to_line()?)
+    let .Some(c) = k.certificate() else { fail KeyErr.CertInvalid }
+    assert c.kind == CertType.User && c.serial == 42
+    assert c.key_id == std.bytes.of_str("user-id")
+    assert c.principals.len() == 2
+    assert c.signature_key == ca.to_blob()?
+    k.check_authority(.User, NOW, .Some("bob"), false)?
+    assert refused(k, .User, NOW, "mallory")
+    assert refused(k, .Host, NOW, "alice")
+    assert refused(k, .User, 1000, "alice")
+    assert refused(k, .User, 4000000000, "alice")
+
+    let o = k.cert_auth_options()?
+    assert o.force_command == .Some(std.bytes.of_str("/bin/true"))
+    assert o.source_address == .Some(std.bytes.of_str("192.0.2.0/24"))
+    assert !o.permit_pty && o.permit_port_forwarding
+
+    // Any altered byte must break either the parse or the CA signature.
+    let blob = k.to_blob()?
+    for at in [60u64, blob.len() / 2, blob.len() - 10] {
+        let bad = blob.clone()
+        bad[at] = bad[at] ^ 1u8
+        let r: Option<Key> = try Key.from_blob(bad)
+        assert r.is_none()
+    }
+}
+
+test "reads OpenSSH user certificates of both types" {
+    provide { Ossl } {
+        user_cert(USER87_CERT)?
+        user_cert(USER44_CERT)?
+    }
+}
+
+test "host certificate matches its wildcard principal only" {
+    provide { Ossl } {
+        let k = Key.from_line(HOST_CERT)?
+        k.check_host("db.example.com", NOW)?
+        let other: Option<()> = try k.check_host("example.org", NOW)
+        assert other.is_none()
+    }
+}
+
+test "a certificate signed by a classical key is refused" {
+    provide { Ossl } {
+        let r: Option<Key> = try Key.from_line(CLASSIC_SIGNED_CERT)
+        assert r.is_none()
+    }
+}
+
+test "certificate fingerprints match ssh-keygen" {
+    provide { Ossl } {
+        assert Key.from_line(USER87_CERT)?.fingerprint()? == USER87_CERT_FP
+        assert Key.from_line(USER44_CERT)?.fingerprint()? == USER44_CERT_FP
+    }
+}
+
+// Post-quantum subject keys, but signed by an Ed25519 authority.
+test "OpenSSH's own certificate test files are refused for their classical signer" {
+    provide { Ossl } {
+        for line in [UPSTREAM_P384_CERT, UPSTREAM_ED_CERT] {
+            let r: Option<Key> = try Key.from_line(line)
+            assert r.is_none()
+        }
+    }
+}
+
+test "a private key keeps its certificate through a key file" {
+    provide { Ossl } {
+        let (key, _) = Key.from_private_file(USER44_PRIV)?
+        let certified = Key.from_line(USER44_CERT)?
+        key.add_cert(certified)?
+        let file = key.to_private_file("c")?
+        let (again, _) = Key.from_private_file(file.view_of())?
+        assert again.equal(certified) && again.has_private()
+        again.drop_cert()
+        assert !again.is_cert() && again.equal_public(certified)
+    }
+}
+
+priv fn issue(t: KeyType) needs { Ossl } fails { KeyErr, bssh.SshErr, OptionErr } {
+    let ca = Key.generate(.Mldsa87P384)?
+    defer ca.wipe()
+    let subject = Key.generate(t)?
+    defer subject.wipe()
+    let critical = bssh.SshBuf.new()
+    push_cert_option(mut critical, "force-command", "/bin/true")?
+    let extensions = bssh.SshBuf.new()
+    push_cert_option(mut extensions, "permit-pty", "")?
+    let cert = Key.certify(subject, ca, CertParams {
+        kind: .User, serial: 7, key_id: std.bytes.of_str("id"),
+        principals: [std.bytes.of_str("alice")], valid_after: 100, valid_before: 200,
+        critical: critical.ptr().to_vec(), extensions: extensions.ptr().to_vec(),
+    })?
+    assert cert.equal_public(subject) && !cert.has_private()
+    cert.check_authority(.User, 100, .Some("alice"), false)?
+    assert refused(cert, .User, 200, "alice")
+    let o = cert.cert_auth_options()?
+    assert o.permit_pty && !o.permit_port_forwarding
+
+    // A certificate cannot certify.
+    let chained: Option<Key> = try Key.certify(subject, cert, CertParams {
+        kind: .User, serial: 1, key_id: [], principals: [], valid_after: 0, valid_before: 1,
+        critical: [], extensions: [],
+    })
+    assert chained.is_none()
+}
+
+test "issues certificates for both types" {
+    provide { Ossl } {
+        issue(.Mldsa87P384)?
+        issue(.Mldsa44Ed25519)?
+    }
+}
+
+test "encrypted key files round trip and reject a wrong passphrase" {
+    provide { Ossl } {
+        for t in [KeyType.Mldsa87P384, KeyType.Mldsa44Ed25519] {
+            let key = Key.generate(t)?
+            let file = key.to_encrypted_private_file("c", "correct horse", 2u32)?
+            let (again, comment) = Key.from_encrypted_private_file(file.view_of(), "correct horse")?
+            assert again.equal(key) && comment == std.bytes.of_str("c")
+            again.verify(again.sign("x")?, "x")?
+            let plain: Option<(Key, Vec<u8>)> = try Key.from_private_file(file.view_of())
+            let wrong: Option<(Key, Vec<u8>)> = try Key.from_encrypted_private_file(file.view_of(), "correct horsf")
+            assert plain.is_none() && wrong.is_none()
+        }
+    }
+}
+
+test "wiping removes the private key" {
+    provide { Ossl } {
+        let key = Key.generate(.Mldsa44Ed25519)?
+        assert key.has_private()
+        key.wipe()
+        assert !key.has_private()
+        let r: Option<Vec<u8>> = try key.sign("x")
+        assert r.is_none()
+    }
+}

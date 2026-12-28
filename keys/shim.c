@@ -1,16 +1,10 @@
 /*
- * The only C in this repository: thin calls into OpenSSL >= 3.5.
+ * Thin calls into OpenSSL >= 3.5.
  * Every buffer arrives with its length and is checked here.
- * Return 1 = ok, 0 = signature or key rejected, -1 = failure.
+ * Return 1 = ok, 0 = signature, key or passphrase rejected, -1 = failure.
  */
-#include <openssl/bn.h>
-#include <openssl/core_names.h>
-#include <openssl/ec.h>
-#include <openssl/ecdsa.h>
-#include <openssl/evp.h>
-#include <openssl/param_build.h>
-#include <openssl/rand.h>
 #include <string.h>
+#include "ossl.h"
 
 #define P384_PRIV 48
 #define P384_PUB 97
@@ -21,7 +15,7 @@ static const char *mldsa_name(int level) {
 }
 
 int bssh_random(unsigned char *out, size_t outlen) {
-    if (outlen > 1 << 20) return -1;
+    if (outlen > 1 << 20 || bssh_mix_physical() < 0) return -1;
     return RAND_priv_bytes(out, (int)outlen) == 1 ? 1 : -1;
 }
 
@@ -92,7 +86,8 @@ int bssh_mldsa_sign(int level, const unsigned char *seed, size_t seedlen,
     const unsigned char *ctx, size_t ctxlen, const unsigned char *msg, size_t msglen,
     unsigned char *sig, size_t siglen) {
     EVP_PKEY *k = mldsa_from_seed(level, seed, seedlen);
-    int r = k == NULL ? -1 : pkey_sign(k, ctx, ctxlen, msg, msglen, sig, siglen);
+    int r = k == NULL || bssh_mix_physical() < 0 ? -1 :
+        pkey_sign(k, ctx, ctxlen, msg, msglen, sig, siglen);
     EVP_PKEY_free(k);
     return r;
 }
@@ -183,7 +178,7 @@ int bssh_p384_generate(unsigned char *priv, size_t privlen, unsigned char *pub, 
     EVP_PKEY *k = NULL;
     BIGNUM *d = NULL;
     size_t n = 0;
-    int ok = privlen == P384_PRIV && publen == P384_PUB &&
+    int ok = privlen == P384_PRIV && publen == P384_PUB && bssh_mix_physical() >= 0 &&
         (k = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-384")) != NULL &&
         EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_PRIV_KEY, &d) == 1 &&
         BN_bn2binpad(d, priv, P384_PRIV) == P384_PRIV &&
@@ -204,7 +199,7 @@ int bssh_p384_sign(const unsigned char *priv, size_t privlen,
     const unsigned char *dp = der;
     size_t n = sizeof der;
     ECDSA_SIG *s = NULL;
-    int ok = siglen == P384_SIG && k != NULL && m != NULL &&
+    int ok = siglen == P384_SIG && k != NULL && m != NULL && bssh_mix_physical() >= 0 &&
         EVP_DigestSignInit_ex(m, NULL, "SHA384", NULL, NULL, k, NULL) == 1 &&
         EVP_DigestSign(m, der, &n, msg, msglen) == 1 &&
         (s = d2i_ECDSA_SIG(NULL, &dp, (long)n)) != NULL &&
@@ -235,4 +230,46 @@ int bssh_p384_verify(const unsigned char *pub, size_t publen,
     OPENSSL_free(der); BN_free(r); BN_free(t);
     ECDSA_SIG_free(s); EVP_MD_CTX_free(m); EVP_PKEY_free(k);
     return ret;
+}
+
+int bssh_bcrypt_pbkdf(const unsigned char *pass, size_t passlen,
+    const unsigned char *salt, size_t saltlen, unsigned int rounds,
+    unsigned char *key, size_t keylen) {
+    return bssh_bcrypt_pbkdf_raw((const char *)pass, passlen, salt, saltlen,
+        key, keylen, rounds) == 0 ? 1 : -1;
+}
+
+/*
+ * AES-256 for private key files. gcm: 12-byte IV, 16-byte tag.
+ * ctr: 16-byte IV, no tag. out has the length of in.
+ */
+int bssh_aes256(int gcm, int encrypt, const unsigned char *key, size_t keylen,
+    const unsigned char *iv, size_t ivlen, const unsigned char *in, size_t inlen,
+    unsigned char *out, size_t outlen, unsigned char *tag, size_t taglen) {
+    EVP_CIPHER_CTX *c = NULL;
+    int n = 0, m = 0, r = -1;
+    if (keylen != 32 || ivlen != (gcm ? 12u : 16u) || inlen != outlen ||
+        inlen > 1 << 20 || taglen != (gcm ? 16u : 0u))
+        return -1;
+    c = EVP_CIPHER_CTX_new();
+    if (c == NULL || EVP_CipherInit_ex(c, gcm ? EVP_aes_256_gcm() : EVP_aes_256_ctr(),
+        NULL, key, iv, encrypt ? 1 : 0) != 1)
+        goto out;
+    if (gcm && !encrypt &&
+        EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, 16, tag) != 1)
+        goto out;
+    if (EVP_CipherUpdate(c, out, &n, in, (int)inlen) != 1)
+        goto out;
+    if (EVP_CipherFinal_ex(c, out + n, &m) != 1) {
+        r = 0;
+        goto out;
+    }
+    if ((size_t)(n + m) != outlen ||
+        (gcm && encrypt && EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, 16, tag) != 1))
+        goto out;
+    r = 1;
+ out:
+    if (r != 1) OPENSSL_cleanse(out, outlen);
+    EVP_CIPHER_CTX_free(c);
+    return r;
 }
