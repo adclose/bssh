@@ -1,0 +1,17 @@
+namespace sshkey
+
+extern service Ossl {
+    fn random(mut out: [u8]) -> i32 = "bssh_random"
+    fn digest(bits: i32, data: [u8], mut out: [u8]) -> i32 = "bssh_digest"
+    fn mldsa_public(level: i32, seed: [u8], mut pk: [u8]) -> i32 = "bssh_mldsa_public"
+    fn mldsa_sign(level: i32, seed: [u8], ctx: [u8], msg: [u8], mut sig: [u8]) -> i32 = "bssh_mldsa_sign"
+    fn mldsa_verify(level: i32, pk: [u8], ctx: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_mldsa_verify"
+    fn ed25519_public(seed: [u8], mut pk: [u8]) -> i32 = "bssh_ed25519_public"
+    fn ed25519_sign(seed: [u8], msg: [u8], mut sig: [u8]) -> i32 = "bssh_ed25519_sign"
+    fn ed25519_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_ed25519_verify"
+    fn p384_check_public(pk: [u8]) -> i32 = "bssh_p384_check_public"
+    fn p384_check_private(sk: [u8], pk: [u8]) -> i32 = "bssh_p384_check_private"
+    fn p384_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_p384_generate"
+    fn p384_sign(sk: [u8], pk: [u8], msg: [u8], mut sig: [u8]) -> i32 = "bssh_p384_sign"
+    fn p384_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_p384_verify"
+}

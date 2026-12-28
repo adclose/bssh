@@ -1,0 +1,10 @@
+Package {
+    name: "sshkey"
+    version: "0.2.0"
+    caps: []
+    deps: [Dep { name: "bssh", source: .Path { path: ".." } }]
+    ffi: .Some { value: Ffi {
+        symbols: ["bssh_*"]
+        macos: Link { c_sources: ["shim.c"], include_dirs: ["vendor/include"], libs: ["crypto"], ld_flags: ["-Lvendor/lib"] }
+    } }
+}
