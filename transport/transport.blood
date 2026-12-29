@@ -151,6 +151,10 @@ pub fn Transport.close(mut t: Transport) {
 
 /// Whether a key exchange has completed and messages can be sent.
 pub fn Transport.is_ready(t: Transport) -> bool { !t.dead && t.completed > 0 }
+/// True from our KEXINIT until the new keys are in place. `send` queues meanwhile.
+pub fn Transport.is_rekeying(t: Transport) -> bool { t.sent_init }
+/// Bytes waiting for `take_output`.
+pub fn Transport.output_len(t: Transport) -> u64 { t.output.len() }
 /// Completed key exchanges, the first included.
 pub fn Transport.kex_count(t: Transport) -> u64 { t.completed }
 /// The first exchange hash, which user authentication signs over.

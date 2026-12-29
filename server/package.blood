@@ -1,0 +1,11 @@
+Package {
+    name: "sshserver"
+    version: "0.5.0"
+    caps: []
+    deps: [
+        Dep { name: "bssh" }
+        Dep { name: "sshkey", allow_ffi: true }
+        Dep { name: "sshtransport", allow_ffi: true }
+        Dep { name: "sshsftp" }
+    ]
+}

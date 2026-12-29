@@ -49,4 +49,10 @@ which needs stage 5's user authentication, and Linux.
 Stage 4 (`sftp/`) translated 2026-12-29: `blood test` (75 tests in all), `check` and `lint` pass on
 macOS arm64, and OpenSSH 10.7p1's `sftp` works against it with the in-memory backend. The system
 calls became a `Storage` service; `sftp-realpath.c` was not translated (paths are normalized by
-name). There is no disk or cloud backend. Stage 5 has not started.
+name). There is no disk or cloud backend.
+
+Stage 5 (`server/`) translated 2026-12-29: `blood test` (83 tests in all), `check` and `lint` pass,
+and OpenSSH's `sftp` works against it over SSH, including rekeying started by either side. Of
+`auth2*`, `channels.c` and `serverloop.c`, only login, one session channel and the `sftp` subsystem
+were translated. Remaining outside the five stages: a network listener, storage backends and a
+Linux run.

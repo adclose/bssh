@@ -4,8 +4,9 @@ An **unofficial** translation of parts of [OpenSSH](https://www.openssh.com/) in
 [Blood](https://github.com/anomalyco/blood). Not affiliated with or endorsed by the OpenSSH project.
 Translated from `openssh-portable` at `ff2488f5da81687e579b8ff3152755a85b82b4d0`.
 
-**Early work.** There is an SSH transport layer and an SFTP server, but no user authentication or
-channels to join them, so it is not a usable SSH server or client. What exists:
+**Early work.** The pieces of an SFTP-only SSH server are here and work with OpenSSH's `sftp`, but
+there is no network listener and no disk or cloud storage, so it is not a server you can run as it
+is. What exists:
 
 | Package | Contents | Needs |
 | --- | --- | --- |
@@ -13,6 +14,7 @@ channels to join them, so it is not a usable SSH server or client. What exists:
 | `sshkey` (`keys/`) | Post-quantum keys, certificates, key files, `authorized_keys` | C code and OpenSSL 3.5+ |
 | `sshtransport` (`transport/`) | Version exchange, packets, key exchange, rekeying. Does no I/O | `sshkey` |
 | `sshsftp` (`sftp/`) | SFTP version 3 server over a storage interface you supply. Does no I/O | Nothing: `caps: []`, no C |
+| `sshserver` (`server/`) | Login, the session channel and the `sftp` subsystem, joining the two above. Does no I/O | `sshtransport`, `sshsftp` |
 
 See [PORT.md](PORT.md) for the plan. The translation was written with AI assistance (Claude) and has not been
 independently reviewed. Do not rely on it for security. Licensed as OpenSSH is; see [LICENCE](LICENCE) and the notice
@@ -29,6 +31,11 @@ blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path keys --nam
 blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path transport --name sshtransport --allow-ffi
 # SFTP server: no C code (brings bssh with it)
 blood pkg add https://github.com/adclose/bssh.git --tag v0.4.0 --path sftp --name sshsftp
+# the whole server: add in this order, which approves the C code at each level
+blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path server --name sshserver --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path sftp --name sshsftp
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.
@@ -70,8 +77,8 @@ let next = t.next_message()
 
 Checked against OpenSSH 10.7p1 on 2026-12-29 (macOS arm64), with each key exchange and each host key
 type: `ssh` against this server, and this client against `sshd -i`, through key exchange and the
-first encrypted messages. **Rekeying is tested only between two ends of this library**, because
-OpenSSH does not accept it before a user has logged in. The transport has not been tried on Linux.
+first encrypted messages. Rekeying after login is checked with `sftp` through `sshserver`
+(below). The transport has not been tried on Linux.
 
 ## SFTP
 
@@ -100,6 +107,33 @@ Checked with OpenSSH 10.7p1's `sftp -D` against `MemoryStorage` on 2026-12-29 (m
 uploads and downloads up to 5 MB compared byte for byte, resuming both ways, listing, rename,
 symbolic links, `chmod`, `cp`, `df`, `rm` and `rmdir`. Not checked over an SSH connection, against
 a real filesystem, or on Linux.
+
+## Server
+
+```
+provide { sshkey.Ossl, MyAuth, MyStorage } {
+    let c = sshserver.Connection.new(host_keys)?     // one per network connection
+    defer c.close()
+    send(c.take_output())
+    c.feed(received)?                               // any failure ends the connection
+    send(c.take_output())                           // then c.feed([])? until nothing comes out
+}
+```
+
+- `Auth` (`server/auth.blood`) is a service you provide: which methods a user needs, whether a key
+  or password is right, what their SFTP session may do, and an audit record of every attempt.
+- Public key (the two post-quantum types) and password, alone or chained. Six failures end the
+  connection. No certificates, keyboard-interactive or `authorized_keys` option enforcement.
+- One session channel, and only the `sftp` subsystem: no shell, commands or forwarding.
+- Stricter than OpenSSH: a message out of place or a peer that overruns its window is disconnected.
+- **There is no clock and no network here.** The caller must accept connections, limit how many
+  there are, time out logins and idle sessions, delay or lock out repeated failures, and replace
+  keys by time (`rekey`).
+
+Checked with OpenSSH 10.7p1's `sftp` over SSH on 2026-12-29 (macOS arm64), through a test program
+using a `ProxyCommand` pipe and `MemoryStorage`: both user key types with both key exchanges,
+password, key then password, wrong credentials, 5 MB each way, rekeying started by either side,
+and refusal of commands, shells and forwarding. Not checked over a real socket or on Linux.
 
 ## Keys
 

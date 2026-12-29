@@ -1,0 +1,406 @@
+namespace sshserver
+
+const PASSWORD: str = "correct horse battery"
+
+/// One user, `u`, with one key and one password.
+layer OneUser(key: Vec<u8>, chain: bool): Auth {
+    fn methods(_user: [u8]) -> Vec<Vec<Method>> {
+        if chain { [[.PublicKey, .Password]] } else { [[.PublicKey], [.Password]] }
+    }
+    fn public_key(user: [u8], blob: [u8]) -> bool {
+        user == std.bytes.of_str("u") && blob == key.view_of()
+    }
+    fn password(user: [u8], password: [u8]) -> bool {
+        user == std.bytes.of_str("u") && password == std.bytes.of_str(PASSWORD)
+    }
+    fn session(_user: [u8]) -> sshsftp.Options { sshsftp.Options { home: "/", user: "u" } }
+    fn record(_user: [u8], _method: str, _outcome: Outcome) {}
+}
+
+struct Peer {
+    t: sshtransport.Transport,
+    s: Connection,
+    got: Vec<Vec<u8>>,
+    /// The server has given up.
+    failed: bool,
+}
+
+priv fn pump(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } {
+    loop {
+        let up = p.t.take_output()
+        if up.len() > 0 && !p.failed {
+            let r: Option<()> = try p.s.feed(up)
+            if r.is_none() { p.failed = true }
+        }
+        let down = p.s.take_output()
+        if down.len() > 0 {
+            let _: Option<()> = try p.t.feed(down)
+        }
+        while true {
+            let .Some(m) = p.t.next_message() else { break }
+            p.got.push(m)
+        }
+        if up.len() == 0 && down.len() == 0 { break }
+    }
+}
+
+priv fn connect(host: sshkey.Key) -> Peer needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, sshtransport.TransportErr, bssh.SshErr } {
+    let t = sshtransport.Transport.client(host.to_blob()?)?
+    let keys: Vec<sshkey.Key> = []
+    keys.push(host.clone())
+    let p = Peer { t, s: Connection.new(move keys)?, got: [], failed: false }
+    pump(mut p)
+    p
+}
+
+priv fn send(mut p: Peer, m: bssh.SshBuf) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+    p.t.send(m.ptr())?
+    pump(mut p)
+}
+
+/// The oldest unread message from the server.
+priv fn take(mut p: Peer) -> bssh.SshBuf fails { bssh.SshErr, std.NotFound } {
+    assert p.got.len() > 0
+    let first: Vec<u8> = p.got.remove(0)?
+    bssh.SshBuf.from(first)?
+}
+
+priv fn expect(mut p: Peer, kind: u8) -> bssh.SshBuf fails { bssh.SshErr, std.NotFound } {
+    let b = take(mut p)?
+    assert b.get_u8()? == kind
+    b
+}
+
+priv fn userauth_service(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+    let m = message(MSG_SERVICE_REQUEST)?
+    m.put_cstring("ssh-userauth")?
+    send(mut p, m)?
+    let _ = expect(mut p, MSG_SERVICE_ACCEPT)?
+}
+
+priv fn auth_request(user: str, method: str) -> bssh.SshBuf fails { bssh.SshErr } {
+    let m = message(MSG_USERAUTH_REQUEST)?
+    m.put_cstring(user)?
+    m.put_cstring("ssh-connection")?
+    m.put_cstring(method)?
+    m
+}
+
+priv fn password(mut p: Peer, user: str, word: str) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+    let m = auth_request(user, "password")?
+    m.put_u8(0u8)?
+    m.put_cstring(word)?
+    send(mut p, m)?
+}
+
+/// A publickey request. `session` is what gets signed, normally the real session id.
+priv fn publickey(mut p: Peer, user: str, key: sshkey.Key, session: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let blob = key.to_blob()?
+    let m = auth_request(user, "publickey")?
+    m.put_u8(1u8)?
+    m.put_cstring(key.type_name())?
+    m.put_string(blob)?
+    let signed = bssh.SshBuf.new()
+    signed.put_string(session)?
+    signed.put(m.ptr())?
+    m.put_string(key.sign(signed.ptr())?)?
+    send(mut p, m)?
+}
+
+/// What a FAILURE says: the methods and whether it was partial.
+priv fn failure(mut p: Peer) -> (Vec<u8>, u8) fails { bssh.SshErr, std.NotFound } {
+    let b = expect(mut p, MSG_USERAUTH_FAILURE)?
+    (b.get_string()?, b.get_u8()?)
+}
+
+priv fn open_session(mut p: Peer, window: u32) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+    let m = message(MSG_CHANNEL_OPEN)?
+    m.put_cstring("session")?
+    m.put_u32(7u32)?
+    m.put_u32(window)?
+    m.put_u32(32768u32)?
+    send(mut p, m)?
+    let b = expect(mut p, MSG_CHANNEL_OPEN_CONFIRMATION)?
+    assert b.get_u32()? == 7u32
+}
+
+priv fn channel(kind: u8) -> bssh.SshBuf fails { bssh.SshErr } {
+    let m = message(kind)?
+    m.put_u32(0u32)?
+    m
+}
+
+priv fn request(mut p: Peer, name: str, argument: str) -> bool needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+    let m = channel(MSG_CHANNEL_REQUEST)?
+    m.put_cstring(name)?
+    m.put_u8(1u8)?
+    if argument.len() > 0 { m.put_cstring(argument)? }
+    send(mut p, m)?
+    let b = take(mut p)?
+    let kind = b.get_u8()?
+    assert kind == MSG_CHANNEL_SUCCESS || kind == MSG_CHANNEL_FAILURE
+    kind == MSG_CHANNEL_SUCCESS
+}
+
+priv fn data(mut p: Peer, bytes: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+    let m = channel(MSG_CHANNEL_DATA)?
+    m.put_string(bytes)?
+    send(mut p, m)?
+}
+
+/// An SFTP message with its length.
+priv fn sftp(body: bssh.SshBuf) -> Vec<u8> fails { bssh.SshErr } {
+    let out = bssh.SshBuf.new()
+    out.put_stringb(body)?
+    out.ptr().to_vec()
+}
+
+priv fn sftp_init() -> Vec<u8> fails { bssh.SshErr } {
+    let b = bssh.SshBuf.new()
+    b.put_u8(1u8)?
+    b.put_u32(3u32)?
+    sftp(b)?
+}
+
+priv fn host_key() -> sshkey.Key needs { sshkey.Ossl } fails { sshkey.KeyErr, bssh.SshErr } {
+    sshkey.Key.generate(.Mldsa44Ed25519)?
+}
+
+test "public key login, then sftp over the channel" {
+    provide { sshkey.Ossl } {
+        let user = sshkey.Key.generate(.Mldsa87P384)?
+        let blob = user.to_blob()?
+        provide { OneUser(blob.clone(), false), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            userauth_service(mut p)?
+            // Listing the methods, then asking whether the key would do.
+            send(mut p, auth_request("u", "none")?)?
+            let (methods, partial) = failure(mut p)?
+            assert methods == std.bytes.of_str("publickey,password") && partial == 0u8
+            let query = auth_request("u", "publickey")?
+            query.put_u8(0u8)?
+            query.put_cstring(user.type_name())?
+            query.put_string(blob)?
+            send(mut p, query)?
+            let _ = expect(mut p, MSG_USERAUTH_PK_OK)?
+            publickey(mut p, "u", user, p.t.session_id())?
+            let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+            assert p.s.user() == .Some(['u'])
+
+            open_session(mut p, 1000000u32)?
+            assert !request(mut p, "shell", "")?
+            assert !request(mut p, "exec", "id")?
+            assert !request(mut p, "pty-req", "xterm")?
+            assert !request(mut p, "subsystem", "other")?
+            assert request(mut p, "subsystem", "sftp")?
+            assert !request(mut p, "subsystem", "sftp")?
+
+            data(mut p, sftp_init()?)?
+            let reply = expect(mut p, MSG_CHANNEL_DATA)?
+            assert reply.get_u32()? == 7u32
+            let inner: Vec<u8> = reply.get_string()?
+            assert inner.len() > 9 && inner[4] == 2u8
+
+            send(mut p, channel(MSG_CHANNEL_EOF)?)?
+            let _ = expect(mut p, MSG_CHANNEL_REQUEST)?
+            let _ = expect(mut p, MSG_CHANNEL_EOF)?
+            let _ = expect(mut p, MSG_CHANNEL_CLOSE)?
+            send(mut p, channel(MSG_CHANNEL_CLOSE)?)?
+            assert !p.failed
+        }
+    }
+}
+
+test "output waits for window, and resumes when it is given" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            userauth_service(mut p)?
+            password(mut p, "u", PASSWORD)?
+            let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+            open_session(mut p, 5u32)?
+            assert request(mut p, "subsystem", "sftp")?
+            data(mut p, sftp_init()?)?
+            let first = expect(mut p, MSG_CHANNEL_DATA)?
+            let _ = first.get_u32()?
+            let head: Vec<u8> = first.get_string()?
+            assert head.len() == 5 && p.got.len() == 0
+            // A rekey in the middle must not lose or reorder anything.
+            p.s.rekey()?
+            pump(mut p)
+            assert p.s.kex_count() == 2
+            let adjust = channel(MSG_CHANNEL_WINDOW_ADJUST)?
+            adjust.put_u32(100000u32)?
+            send(mut p, adjust)?
+            let rest = expect(mut p, MSG_CHANNEL_DATA)?
+            let _ = rest.get_u32()?
+            let tail: Vec<u8> = rest.get_string()?
+            assert head.len() + tail.len() > 9 && !p.failed
+        }
+    }
+}
+
+test "a key that is not the user's, or a signature over the wrong session, is refused" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        let other = host_key()?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            userauth_service(mut p)?
+            publickey(mut p, "u", other, p.t.session_id())?
+            let _ = failure(mut p)?
+            publickey(mut p, "u", user, zeros32())?
+            let _ = failure(mut p)?
+            assert p.s.user().is_none()
+            publickey(mut p, "u", user, p.t.session_id())?
+            let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+        }
+    }
+}
+
+priv fn zeros32() -> Vec<u8> {
+    let v: Vec<u8> = []
+    for _ in 0..32u64 { v.push(0u8) }
+    v
+}
+
+test "a chain needs both methods, in order" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        provide { OneUser(user.to_blob()?, true), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            userauth_service(mut p)?
+            password(mut p, "u", PASSWORD)?
+            let (methods, _) = failure(mut p)?
+            assert methods == std.bytes.of_str("publickey")
+            publickey(mut p, "u", user, p.t.session_id())?
+            let (next, partial) = failure(mut p)?
+            assert next == std.bytes.of_str("password") && partial == 1u8
+            assert p.s.user().is_none()
+            // The same key does not count twice.
+            publickey(mut p, "u", user, p.t.session_id())?
+            let _ = failure(mut p)?
+            password(mut p, "u", PASSWORD)?
+            let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+        }
+    }
+}
+
+test "too many failures end the connection, and so does changing user" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            userauth_service(mut p)?
+            for _ in 0..MAX_FAILURES { password(mut p, "u", "wrong password")? }
+            assert p.failed
+
+            let q = connect(host_key()?)?
+            userauth_service(mut q)?
+            password(mut q, "u", "wrong")?
+            password(mut q, "root", PASSWORD)?
+            assert q.failed
+        }
+    }
+}
+
+test "nothing is served before login" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            for kind in [MSG_CHANNEL_OPEN, MSG_CHANNEL_DATA, MSG_GLOBAL_REQUEST] {
+                for asked in [false, true] {
+                    let p = connect(host_key()?)?
+                    if asked { userauth_service(mut p)? }
+                    send(mut p, channel(kind)?)?
+                    assert p.failed
+                }
+            }
+        }
+    }
+}
+
+priv fn logged_in(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+    userauth_service(mut p)?
+    password(mut p, "u", PASSWORD)?
+    let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+}
+
+test "forwarding and second sessions are refused, and channel limits are enforced" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            logged_in(mut p)?
+            for kind in ["direct-tcpip", "x11"] {
+                let m = message(MSG_CHANNEL_OPEN)?
+                m.put_cstring(kind)?
+                m.put_u32(1u32)?
+                m.put_u32(1000u32)?
+                m.put_u32(1000u32)?
+                send(mut p, m)?
+                let _ = expect(mut p, MSG_CHANNEL_OPEN_FAILURE)?
+            }
+            let forward = message(MSG_GLOBAL_REQUEST)?
+            forward.put_cstring("tcpip-forward")?
+            forward.put_u8(1u8)?
+            send(mut p, forward)?
+            let _ = expect(mut p, MSG_REQUEST_FAILURE)?
+            open_session(mut p, 1000u32)?
+            let again = message(MSG_CHANNEL_OPEN)?
+            again.put_cstring("session")?
+            again.put_u32(8u32)?
+            again.put_u32(1000u32)?
+            again.put_u32(1000u32)?
+            send(mut p, again)?
+            let _ = expect(mut p, MSG_CHANNEL_OPEN_FAILURE)?
+
+            // A window that would overflow.
+            let adjust = channel(MSG_CHANNEL_WINDOW_ADJUST)?
+            adjust.put_u32(0xffff_ffffu32)?
+            send(mut p, adjust)?
+            assert p.failed
+
+            let big = connect(host_key()?)?
+            logged_in(mut big)?
+            open_session(mut big, 1000u32)?
+            let too_big: Vec<u8> = []
+            for _ in 0..CHANNEL_PACKET + 1 { too_big.push(0u8) }
+            data(mut big, too_big)?
+            assert big.failed
+        }
+    }
+}
+
+test "arbitrary messages never trap" (seed: u64) {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        let host = host_key()?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            let rng = std.rand.seeded(seed)
+            let kinds: [u8; 12] = [80u8, 90u8, 93u8, 94u8, 95u8, 96u8, 97u8, 98u8, 50u8, 5u8, 100u8, 200u8]
+            let words: [str; 5] = ["session", "sftp", "subsystem", "password", "ssh-connection"]
+            for _ in 0..6 {
+                let p = connect(host)?
+                logged_in(mut p)?
+                open_session(mut p, 100000u32)?
+                assert request(mut p, "subsystem", "sftp")?
+                for _ in 0..25 {
+                    if p.failed { break }
+                    let m = message(kinds[rng.below(12)])?
+                    if rng.below(4) != 0 { m.put_u32(0u32)? }
+                    for _ in 0..rng.below(4) {
+                        let pick = rng.below(3)
+                        if pick == 0 { m.put_cstring(words[rng.below(5)])? }
+                        else if pick == 1 { m.put_u32(rng.next().to_u32())? }
+                        else { m.put_u8(rng.below(256).to_u8())? }
+                    }
+                    let _: Option<()> = try p.t.send(m.ptr())
+                    pump(mut p)
+                }
+                p.s.close()
+            }
+        }
+    }
+}

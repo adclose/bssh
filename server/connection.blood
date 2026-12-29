@@ -1,0 +1,440 @@
+// Translated to Blood from OpenSSH's auth2.c, serverloop.c and channels.c (openssh-portable
+// ff2488f5). Unofficial. The original notices are in NOTICES.
+//
+// A server connection as a state machine with no I/O: transport, login, one session channel
+// and the `sftp` subsystem. There is no shell, command execution or forwarding.
+
+namespace sshserver
+
+const MSG_SERVICE_REQUEST: u8 = 5
+const MSG_SERVICE_ACCEPT: u8 = 6
+const MSG_GLOBAL_REQUEST: u8 = 80
+const MSG_REQUEST_SUCCESS: u8 = 81
+const MSG_REQUEST_FAILURE: u8 = 82
+const MSG_CHANNEL_OPEN: u8 = 90
+const MSG_CHANNEL_OPEN_CONFIRMATION: u8 = 91
+const MSG_CHANNEL_OPEN_FAILURE: u8 = 92
+const MSG_CHANNEL_WINDOW_ADJUST: u8 = 93
+const MSG_CHANNEL_DATA: u8 = 94
+const MSG_CHANNEL_EXTENDED_DATA: u8 = 95
+const MSG_CHANNEL_EOF: u8 = 96
+const MSG_CHANNEL_CLOSE: u8 = 97
+const MSG_CHANNEL_REQUEST: u8 = 98
+const MSG_CHANNEL_SUCCESS: u8 = 99
+const MSG_CHANNEL_FAILURE: u8 = 100
+
+pub const CHANNEL_PACKET: u64 = 32768
+pub const CHANNEL_WINDOW: u64 = 2097152
+/// Stop adding data while this much is waiting to be sent.
+const OUTPUT_MAX: u64 = 1048576
+/// Small enough that one piece cannot overfill the transport's message queue.
+const FEED_STEP: u64 = 16384
+
+// RFC 4253 disconnect reasons.
+const REASON_PROTOCOL: u32 = 2
+const REASON_NO_MORE_AUTH: u32 = 14
+
+@derive(Copy, Eq, Show)
+pub enum ConnErr {
+    /// The transport failed: a bad packet, a failed exchange, or the peer disconnected.
+    Transport,
+    /// A message that is malformed or not allowed now.
+    Protocol,
+    TooManyAuthFailures,
+    Closed,
+}
+
+@derive(Copy)
+struct Channel {
+    priv open: bool,
+    priv remote_id: u32,
+    /// How much we may still send, and the most per message.
+    priv remote_window: u64,
+    priv remote_packet: u64,
+    /// How much the peer may still send, and how much it is owed back.
+    priv local_window: u64,
+    priv consumed: u64,
+    priv sftp: bool,
+    priv got_eof: bool,
+    priv sent_close: bool,
+}
+
+fn Channel.none() -> Channel {
+    Channel {
+        open: false, remote_id: 0u32, remote_window: 0, remote_packet: 0, local_window: 0,
+        consumed: 0, sftp: false, got_eof: false, sent_close: false,
+    }
+}
+
+/// Nothing is wiped or closed automatically: call `close`.
+pub struct Connection {
+    priv transport: sshtransport.Transport,
+    priv auth: AuthState,
+    priv userauth: bool,
+    priv channel: Channel,
+    priv sftp: sshsftp.Server,
+    /// Subsystem output not yet put into channel data.
+    priv pending: bssh.SshBuf,
+    priv no_more_sessions: bool,
+    priv dead: bool,
+}
+
+priv fn empty_sftp() -> sshsftp.Server {
+    sshsftp.Server.new(sshsftp.Options { home: "/", user: "" })
+}
+
+/// A server with one or more plain private host keys.
+pub fn Connection.new(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+    let made: Option<sshtransport.Transport> = try sshtransport.Transport.server(move host_keys)
+    match move made {
+        .Some(transport) => Connection {
+            transport, auth: AuthState.new(), userauth: false, channel: Channel.none(),
+            sftp: empty_sftp(), pending: bssh.SshBuf.new(), no_more_sessions: false, dead: false,
+        },
+        .None => fail ConnErr.Transport,
+    }
+}
+
+pub fn Connection.take_output(mut c: Connection) -> Vec<u8> { c.transport.take_output() }
+
+/// The user who has logged in, if one has.
+pub fn Connection.user(c: Connection) -> Option<Vec<u8>> {
+    if c.auth.done { .Some(c.auth.user.clone()) } else { .None }
+}
+
+/// Completed key exchanges.
+pub fn Connection.kex_count(c: Connection) -> u64 { c.transport.kex_count() }
+
+/// Replaces the keys. There is no clock here, so the caller does this by time.
+pub fn Connection.rekey(mut c: Connection) needs { sshkey.Ossl } fails { ConnErr } {
+    let started: Option<()> = try c.transport.start_rekey()
+    if started.is_none() { fail ConnErr.Transport }
+}
+
+/// Lowers the number of bytes after which keys are replaced.
+pub fn Connection.set_rekey_bytes(mut c: Connection, bytes: u64) { c.transport.set_rekey_bytes(bytes) }
+
+/// Aborts unfinished uploads and wipes the keys.
+pub fn Connection.close(mut c: Connection) needs { sshsftp.Storage } {
+    c.dead = true
+    c.sftp.close()
+    c.pending.wipe()
+    c.transport.close()
+}
+
+/// Takes bytes from the client. Then send what `take_output` returns, and call `feed` with no
+/// bytes until nothing more comes out. After any failure send the remaining output and `close`.
+pub fn Connection.feed(mut c: Connection, data: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr } {
+    if c.dead { fail ConnErr.Closed }
+    c.dead = true
+    let result: Option<ConnErr> = c.process(data)
+    if result is .Some(e) {
+        c.sftp.close()
+        let reason = if e == ConnErr.TooManyAuthFailures { REASON_NO_MORE_AUTH } else { REASON_PROTOCOL }
+        // Fails only if the transport is already unusable, which is fine here.
+        let _told: Option<()> = try c.transport.disconnect(reason, "connection closed")
+        fail e
+    }
+    c.dead = false
+}
+
+priv fn Connection.process(mut c: Connection, data: [u8]) -> Option<ConnErr> needs { sshkey.Ossl, Auth, sshsftp.Storage } {
+    let at: u64 = 0
+    loop {
+        let n = std.num.min(data.len - at, FEED_STEP)
+        let fed: Option<()> = try c.transport.feed(data[at..at + n])
+        if fed.is_none() { return .Some(.Transport) }
+        at += n
+        while true {
+            let .Some(message) = c.transport.next_message() else { break }
+            try { c.on_message(message)? } catch {
+                ConnErr.Transport => return .Some(.Transport),
+                ConnErr.Protocol => return .Some(.Protocol),
+                ConnErr.TooManyAuthFailures => return .Some(.TooManyAuthFailures),
+                ConnErr.Closed => return .Some(.Closed),
+            }
+        }
+        if at >= data.len { break }
+    }
+    try { c.pump()? } catch {
+        ConnErr.Transport => return .Some(.Transport),
+        ConnErr.Protocol => return .Some(.Protocol),
+        ConnErr.TooManyAuthFailures => return .Some(.TooManyAuthFailures),
+        ConnErr.Closed => return .Some(.Closed),
+    }
+    .None
+}
+
+priv fn Connection.send(mut c: Connection, m: bssh.SshBuf) needs { sshkey.Ossl } fails { ConnErr } {
+    let sent: Option<()> = try c.transport.send(m.ptr())
+    if sent.is_none() { fail ConnErr.Transport }
+}
+
+priv fn message(kind: u8) -> bssh.SshBuf fails { bssh.SshErr } {
+    let m = bssh.SshBuf.new()
+    m.put_u8(kind)?
+    m
+}
+
+priv fn Connection.on_message(mut c: Connection, payload: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr } {
+    try {
+        let body = bssh.SshBuf.from(payload)?
+        let kind = body.get_u8()?
+        if kind == MSG_SERVICE_REQUEST {
+            c.on_service(mut body)?
+        } else if !c.userauth {
+            fail ConnErr.Protocol
+        } else if kind == MSG_USERAUTH_REQUEST {
+            // Ignored once logged in.
+            if !c.auth.done { c.on_userauth(mut body)? }
+        } else if !c.auth.done {
+            fail ConnErr.Protocol
+        } else {
+            c.on_connection(kind, mut body)?
+        }
+    } catch {
+        ConnErr.Transport => fail ConnErr.Transport,
+        ConnErr.Protocol => fail ConnErr.Protocol,
+        ConnErr.TooManyAuthFailures => fail ConnErr.TooManyAuthFailures,
+        ConnErr.Closed => fail ConnErr.Closed,
+        // Only malformed input gets the buffer or SFTP functions to fail.
+        _ => fail ConnErr.Protocol,
+    }
+}
+
+priv fn Connection.on_service(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl } fails { ConnErr, bssh.SshErr } {
+    let service = body.get_cstring()?
+    if body.len() != 0 || c.auth.done || service != std.bytes.of_str("ssh-userauth") { fail ConnErr.Protocol }
+    c.userauth = true
+    let m = message(MSG_SERVICE_ACCEPT)?
+    m.put_string(service)?
+    c.send(m)?
+}
+
+/// `input_userauth_request` and `userauth_finish`.
+priv fn Connection.on_userauth(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
+    let user = body.get_cstring()?
+    let service = body.get_cstring()?
+    let method = body.get_cstring()?
+    if user.len() > USER_MAX || service != std.bytes.of_str("ssh-connection") { fail ConnErr.Protocol }
+    if c.auth.attempts >= MAX_ATTEMPTS { fail ConnErr.TooManyAuthFailures }
+    if !c.auth.started {
+        c.auth.started = true
+        c.auth.user = user.clone()
+        c.auth.remaining = Auth.methods(user)
+    } else if user != c.auth.user {
+        fail ConnErr.Protocol
+    }
+    c.auth.attempts += 1
+
+    let succeeded: Option<Method> = .None
+    let name = "none"
+    if method == std.bytes.of_str("publickey") {
+        name = "publickey"
+        if c.auth.wants(.PublicKey) {
+            let reply = bssh.SshBuf.new()
+            let key: Vec<u8> = []
+            let id = c.transport.session_id()
+            match check_public_key(c.auth, id, user, mut body, mut reply, mut key)? {
+                .Signed => {
+                    c.auth.used_keys.push(key)
+                    succeeded = .Some(.PublicKey)
+                },
+                .Confirmed => {
+                    c.auth.keys_confirmed += 1
+                    c.send(reply)?
+                    return
+                },
+                .No => {},
+            }
+        }
+    } else if method == std.bytes.of_str("password") {
+        name = "password"
+        if c.auth.wants(.Password) && check_password(user, mut body)? { succeeded = .Some(.Password) }
+    }
+
+    let partial = false
+    if succeeded is .Some(m) {
+        if c.auth.advance(m) {
+            c.auth.done = true
+            Auth.record(user, name, .Accepted)
+            let ok = message(MSG_USERAUTH_SUCCESS)?
+            c.send(ok)?
+            return
+        }
+        partial = true
+        Auth.record(user, name, .Partial)
+    } else {
+        // Asking with "none" first is how a client learns the methods: not a failure.
+        if c.auth.attempts > 1 || name != "none" {
+            Auth.record(user, name, .Refused)
+            c.auth.failures += 1
+        }
+        if c.auth.failures >= MAX_FAILURES { fail ConnErr.TooManyAuthFailures }
+    }
+    let failure = message(MSG_USERAUTH_FAILURE)?
+    failure.put_cstring(c.auth.next_methods())?
+    failure.put_u8(if partial { 1u8 } else { 0u8 })?
+    c.send(failure)?
+}
+
+priv fn Connection.on_connection(mut c: Connection, kind: u8, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, bssh.SshErr, sshsftp.SftpErr } {
+    if kind == MSG_GLOBAL_REQUEST {
+        let request = body.get_cstring()?
+        let want_reply = body.get_u8()? != 0u8
+        let ok = request == std.bytes.of_str("no-more-sessions@openssh.com")
+        if ok { c.no_more_sessions = true }
+        if want_reply { c.send(message(if ok { MSG_REQUEST_SUCCESS } else { MSG_REQUEST_FAILURE })?)? }
+    } else if kind == MSG_CHANNEL_OPEN {
+        c.on_open(mut body)?
+    } else if kind == MSG_REQUEST_SUCCESS || kind == MSG_REQUEST_FAILURE {
+        return
+    } else if kind >= MSG_CHANNEL_WINDOW_ADJUST && kind <= MSG_CHANNEL_FAILURE {
+        // Ours is always channel 0, and there is only one.
+        if body.get_u32()? != 0u32 || !c.channel.open { fail ConnErr.Protocol }
+        if kind == MSG_CHANNEL_WINDOW_ADJUST {
+            let more = body.get_u32()?.to_u64()
+            if more > 0xffff_ffffu64 - c.channel.remote_window { fail ConnErr.Protocol }
+            c.channel.remote_window += more
+        } else if kind == MSG_CHANNEL_DATA || kind == MSG_CHANNEL_EXTENDED_DATA {
+            if kind == MSG_CHANNEL_EXTENDED_DATA { let _ = body.get_u32()? }
+            let data = body.get_string()?
+            let n = data.len()
+            // A peer that ignores the limits we gave is not one to keep.
+            if body.len() != 0 || n > CHANNEL_PACKET || n > c.channel.local_window || c.channel.got_eof {
+                fail ConnErr.Protocol
+            }
+            c.channel.local_window -= n
+            c.channel.consumed += n
+            if kind == MSG_CHANNEL_DATA && c.channel.sftp && !c.channel.sent_close {
+                c.sftp.feed(data)?
+            }
+        } else if kind == MSG_CHANNEL_EOF {
+            c.channel.got_eof = true
+        } else if kind == MSG_CHANNEL_CLOSE {
+            if !c.channel.sent_close { c.send_channel(MSG_CHANNEL_CLOSE)? }
+            c.sftp.close()
+            c.pending.reset()
+            c.channel = Channel.none()
+        } else if kind == MSG_CHANNEL_REQUEST {
+            c.on_request(mut body)?
+        }
+    } else {
+        fail ConnErr.Protocol
+    }
+}
+
+priv fn Connection.send_channel(mut c: Connection, kind: u8) needs { sshkey.Ossl } fails { ConnErr, bssh.SshErr } {
+    let m = message(kind)?
+    m.put_u32(c.channel.remote_id)?
+    c.send(m)?
+}
+
+priv fn Connection.on_open(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl } fails { ConnErr, bssh.SshErr } {
+    let kind = body.get_cstring()?
+    let remote_id = body.get_u32()?
+    let window = body.get_u32()?.to_u64()
+    let packet = body.get_u32()?.to_u64()
+    let session = kind == std.bytes.of_str("session")
+    if session && c.no_more_sessions { fail ConnErr.Protocol }
+    if !session || c.channel.open {
+        let m = message(MSG_CHANNEL_OPEN_FAILURE)?
+        m.put_u32(remote_id)?
+        // Forwarding is prohibited; a second session is more than we hold.
+        m.put_u32(if session { 4u32 } else { 1u32 })?
+        m.put_cstring("open failed")?
+        m.put_cstring("")?
+        c.send(m)?
+        return
+    }
+    c.channel = Channel {
+        open: true, remote_id, remote_window: window, remote_packet: packet,
+        local_window: CHANNEL_WINDOW, consumed: 0, sftp: false, got_eof: false, sent_close: false,
+    }
+    c.sftp = empty_sftp()
+    let m = message(MSG_CHANNEL_OPEN_CONFIRMATION)?
+    m.put_u32(remote_id)?
+    m.put_u32(0u32)?
+    m.put_u32(CHANNEL_WINDOW.to_u32())?
+    m.put_u32(CHANNEL_PACKET.to_u32())?
+    c.send(m)?
+}
+
+/// The only request granted is the `sftp` subsystem, once.
+priv fn Connection.on_request(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
+    let request = body.get_cstring()?
+    let want_reply = body.get_u8()? != 0u8
+    let ok = false
+    if request == std.bytes.of_str("subsystem") {
+        let name = body.get_cstring()?
+        if name == std.bytes.of_str("sftp") && !c.channel.sftp && !c.channel.sent_close {
+            c.sftp = sshsftp.Server.new(Auth.session(c.auth.user))
+            c.channel.sftp = true
+            ok = true
+        }
+    }
+    if want_reply && !c.channel.sent_close {
+        c.send_channel(if ok { MSG_CHANNEL_SUCCESS } else { MSG_CHANNEL_FAILURE })?
+    }
+}
+
+/// Moves subsystem output into the channel as far as the window allows, returns window to the
+/// peer, and ends the channel once the peer has finished and everything is sent.
+priv fn Connection.pump(mut c: Connection) needs { sshkey.Ossl, sshsftp.Storage } fails { ConnErr } {
+    try {
+        if !c.channel.open || !c.channel.sftp || c.channel.sent_close { return }
+        let drained = false
+        while !c.transport.is_rekeying() && c.transport.output_len() < OUTPUT_MAX {
+            if c.pending.len() == 0 {
+                let out = c.sftp.take_output()
+                if out.len() == 0 {
+                    // Requests held back while the output was full.
+                    c.sftp.feed([])?
+                    out = c.sftp.take_output()
+                }
+                if out.len() == 0 {
+                    drained = true
+                    break
+                }
+                c.pending.put(out)?
+            }
+            let n = std.num.min(std.num.min(c.pending.len(), c.channel.remote_window), std.num.min(c.channel.remote_packet, CHANNEL_PACKET))
+            if n == 0 { break }
+            let m = message(MSG_CHANNEL_DATA)?
+            m.put_u32(c.channel.remote_id)?
+            m.put_string(c.pending.ptr()[0..n])?
+            c.send(m)?
+            c.pending.consume(n)?
+            c.channel.remote_window -= n
+        }
+
+        // Not while replies are backed up, so a client that stops reading stops being read.
+        if c.channel.consumed >= CHANNEL_WINDOW / 2 && c.pending.len() == 0 && c.sftp.wants_input() {
+            let m = message(MSG_CHANNEL_WINDOW_ADJUST)?
+            m.put_u32(c.channel.remote_id)?
+            m.put_u32(c.channel.consumed.to_u32())?
+            c.send(m)?
+            c.channel.local_window += c.channel.consumed
+            c.channel.consumed = 0
+        }
+
+        if c.channel.got_eof && drained {
+            let status = message(MSG_CHANNEL_REQUEST)?
+            status.put_u32(c.channel.remote_id)?
+            status.put_cstring("exit-status")?
+            status.put_u8(0u8)?
+            status.put_u32(0u32)?
+            c.send(status)?
+            c.send_channel(MSG_CHANNEL_EOF)?
+            c.send_channel(MSG_CHANNEL_CLOSE)?
+            c.channel.sent_close = true
+            c.sftp.close()
+        }
+    } catch {
+        ConnErr.Transport => fail ConnErr.Transport,
+        ConnErr.Protocol => fail ConnErr.Protocol,
+        ConnErr.TooManyAuthFailures => fail ConnErr.TooManyAuthFailures,
+        ConnErr.Closed => fail ConnErr.Closed,
+        _ => fail ConnErr.Protocol,
+    }
+}
