@@ -1,0 +1,746 @@
+// Translated to Blood from OpenSSH's sftp-server.c (openssh-portable ff2488f5). Unofficial.
+// The original notices are in NOTICES.
+//
+// SFTP version 3 as a state machine with no I/O of its own: give it the bytes that arrive with
+// `feed`, send what `take_output` returns, and let a `Storage` layer do the file work.
+
+namespace sshsftp
+
+/// Stop taking requests while this much is waiting to be sent.
+const MAX_QUEUE: u64 = 2097152
+/// Unprocessed input a caller may build up before `wants_input` says stop.
+const MAX_INPUT: u64 = 2097152
+const MAX_PATH: u64 = 4096
+const BATCH: u64 = 100
+const COPY_CHUNK: u64 = 65536
+
+@derive(Copy, Eq, Show)
+pub enum SftpErr {
+    /// A message that cannot be parsed, or one out of order. The session is over.
+    BadMessage,
+    Closed,
+}
+
+pub struct Options {
+    /// Where relative paths start.
+    home: str,
+    user: str,
+    readonly: bool = false,
+    /// If not empty, only these requests are served. Names as `sftp-server -Q requests` prints.
+    allow: Vec<str> = [],
+    deny: Vec<str> = [],
+    max_handles: u64 = 256,
+}
+
+struct Handle {
+    priv open: bool,
+    priv dir: bool,
+    /// The backend's id.
+    priv id: u64,
+    priv flags: u32,
+    priv path: Vec<u8>,
+    /// Directory entries read from the backend and not yet sent.
+    priv pending: Vec<DirEntry>,
+}
+
+/// One session.
+pub struct Server {
+    priv options: Options,
+    priv input: bssh.SshBuf,
+    priv output: bssh.SshBuf,
+    priv handles: Vec<Handle>,
+    priv version: u32,
+    priv init_done: bool,
+    priv dead: bool,
+}
+
+pub fn Server.new(move options: Options) -> Server {
+    Server {
+        options, input: bssh.SshBuf.new(), output: bssh.SshBuf.new(), handles: [],
+        version: 0u32, init_done: false, dead: false,
+    }
+}
+
+pub fn Server.take_output(mut s: Server) -> Vec<u8> {
+    let out: Vec<u8> = s.output.ptr().to_vec()
+    s.output.reset()
+    out
+}
+
+/// False while the caller should send output before reading more.
+pub fn Server.wants_input(s: Server) -> bool { !s.dead && s.input.len() < MAX_INPUT }
+
+/// How many handles the client holds open.
+pub fn Server.open_handles(s: Server) -> u64 {
+    let n: u64 = 0
+    for h in s.handles {
+        if h.open { n += 1 }
+    }
+    n
+}
+
+/// Takes bytes from the client and answers every complete request, until the output is full.
+/// Call again with no bytes after sending, to continue. After a failure the session is over:
+/// call `close`.
+pub fn Server.feed(mut s: Server, data: [u8]) needs { Storage } fails { SftpErr } {
+    if s.dead { fail SftpErr.Closed }
+    s.dead = true
+    try {
+        s.input.put(data)?
+        loop {
+            if s.output.len() >= MAX_QUEUE { break }
+            if !s.process()? { break }
+        }
+    } catch {
+        SftpErr.BadMessage => fail SftpErr.BadMessage,
+        SftpErr.Closed => fail SftpErr.Closed,
+        // Only malformed input gets the buffer functions to fail.
+        _ => fail SftpErr.BadMessage,
+    }
+    s.dead = false
+}
+
+/// Ends the session. Files the client never closed are aborted, not published.
+pub fn Server.close(mut s: Server) needs { Storage } {
+    s.dead = true
+    for i in 0..s.handles.len() {
+        if s.handles[i].open {
+            if s.handles[i].dir {
+                Storage.closedir(s.handles[i].id)
+            } else {
+                Storage.abort(s.handles[i].id)
+            }
+            s.handles[i].open = false
+        }
+    }
+}
+
+priv fn Server.send(mut s: Server, m: bssh.SshBuf) fails { bssh.SshErr } {
+    s.output.put_stringb(m)?
+}
+
+priv fn reply(kind: u8, id: u32) -> bssh.SshBuf fails { bssh.SshErr } {
+    let m = bssh.SshBuf.new()
+    m.put_u8(kind)?
+    m.put_u32(id)?
+    m
+}
+
+priv fn Server.status_with(mut s: Server, id: u32, status: u32, message: str) fails { bssh.SshErr } {
+    let m = reply(FXP_STATUS, id)?
+    m.put_u32(status)?
+    if s.version >= 3u32 {
+        m.put_cstring(message)?
+        m.put_cstring("")?
+    }
+    s.send(m)?
+}
+
+priv fn Server.status(mut s: Server, id: u32, status: u32) fails { bssh.SshErr } {
+    s.status_with(id, status, status_message(status))?
+}
+
+/// The status for a storage operation that returns nothing else.
+priv fn Server.done(mut s: Server, id: u32, result: Option<StorageErr>) fails { bssh.SshErr } {
+    if result is .Some(e) {
+        s.status(id, status_of(e))?
+    } else {
+        s.status(id, FX_OK)?
+    }
+}
+
+priv fn Server.one_name(mut s: Server, id: u32, name: [u8]) fails { bssh.SshErr } {
+    let m = reply(FXP_NAME, id)?
+    m.put_u32(1u32)?
+    m.put_string(name)?
+    m.put_string(name)?
+    encode_attrs(mut m, Attrs {})?
+    s.send(m)?
+}
+
+priv fn Server.attrs_reply(mut s: Server, id: u32, a: Attrs) fails { bssh.SshErr } {
+    let m = reply(FXP_ATTRS, id)?
+    encode_attrs(mut m, a)?
+    s.send(m)?
+}
+
+// ---- paths ----
+
+priv fn push_components(mut parts: Vec<Vec<u8>>, path: [u8]) {
+    let current: Vec<u8> = []
+    for i in 0..=path.len {
+        if i == path.len || path[i] == '/' {
+            if current.len() == 2 && current[0] == '.' && current[1] == '.' {
+                if parts.len() > 0 { parts.truncate(parts.len() - 1) }
+            } else if current.len() > 0 && !(current.len() == 1 && current[0] == '.') {
+                parts.push(current.clone())
+            }
+            current.clear()
+        } else {
+            current.push(path[i])
+        }
+    }
+}
+
+/// Absolute and normalized. `..` is resolved by name and cannot climb above `/`.
+pub fn normalize(home: [u8], path: [u8]) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    if path.len == 0 || path[0] != '/' { push_components(mut parts, home) }
+    push_components(mut parts, path)
+    let out: Vec<u8> = []
+    for p in parts {
+        out.push('/')
+        append(mut out, p.view_of())
+    }
+    if out.len() == 0 { out.push('/') }
+    out
+}
+
+priv fn Server.path(s: Server, mut b: bssh.SshBuf) -> Option<Vec<u8>> fails { bssh.SshErr } {
+    let raw = b.get_cstring()?
+    let full = normalize(s.options.home, raw)
+    if full.len() > MAX_PATH { return .None }
+    .Some(full)
+}
+
+// ---- handles ----
+
+/// The slot a client's handle string names, if it is open.
+priv fn Server.handle(s: Server, mut b: bssh.SshBuf) -> Option<u64> fails { bssh.SshErr } {
+    let raw = b.get_string()?
+    if raw.len() != 4 { return .None }
+    let h = bssh.SshBuf.from(raw)?
+    let i = h.get_u32()?.to_u64()
+    if i >= s.handles.len() || !s.handles[i].open { return .None }
+    .Some(i)
+}
+
+priv fn Server.file(s: Server, slot: Option<u64>) -> Option<u64> {
+    let .Some(i) = slot else { return .None }
+    if s.handles[i].dir { return .None }
+    .Some(i)
+}
+
+priv fn Server.add_handle(mut s: Server, id: u32, move h: Handle) fails { bssh.SshErr } {
+    let slot = loop (i: u64 = 0) {
+        if i >= s.handles.len() || !s.handles[i].open { break i }
+        continue(i + 1)
+    }
+    if slot == s.handles.len() {
+        s.handles.push(h)
+    } else {
+        s.handles[slot] = h
+    }
+    let name = bssh.SshBuf.new()
+    name.put_u32(slot.to_u32())?
+    let m = reply(FXP_HANDLE, id)?
+    m.put_string(name.ptr())?
+    s.send(m)?
+}
+
+// ---- permissions ----
+
+priv fn listed(list: Vec<str>, name: str) -> bool {
+    for n in list {
+        if n == name { return true }
+    }
+    false
+}
+
+priv fn Server.permitted(s: Server, name: str, writes: bool) -> bool {
+    if s.options.readonly && writes { return false }
+    if listed(s.options.deny, name) { return false }
+    s.options.allow.len() == 0 || listed(s.options.allow, name)
+}
+
+/// The name and whether it modifies, for a plain request type.
+priv fn request(kind: u8) -> Option<(str, bool)> {
+    if kind == FXP_OPEN { return .Some(("open", false)) }
+    if kind == FXP_CLOSE { return .Some(("close", false)) }
+    if kind == FXP_READ { return .Some(("read", false)) }
+    if kind == FXP_WRITE { return .Some(("write", true)) }
+    if kind == FXP_LSTAT { return .Some(("lstat", false)) }
+    if kind == FXP_FSTAT { return .Some(("fstat", false)) }
+    if kind == FXP_SETSTAT { return .Some(("setstat", true)) }
+    if kind == FXP_FSETSTAT { return .Some(("fsetstat", true)) }
+    if kind == FXP_OPENDIR { return .Some(("opendir", false)) }
+    if kind == FXP_READDIR { return .Some(("readdir", false)) }
+    if kind == FXP_REMOVE { return .Some(("remove", true)) }
+    if kind == FXP_MKDIR { return .Some(("mkdir", true)) }
+    if kind == FXP_RMDIR { return .Some(("rmdir", true)) }
+    if kind == FXP_REALPATH { return .Some(("realpath", false)) }
+    if kind == FXP_STAT { return .Some(("stat", false)) }
+    if kind == FXP_RENAME { return .Some(("rename", true)) }
+    if kind == FXP_READLINK { return .Some(("readlink", false)) }
+    if kind == FXP_SYMLINK { return .Some(("symlink", true)) }
+    .None
+}
+
+/// Extensions: name, version, the name permission lists use, and whether it modifies.
+priv fn extensions() -> Vec<(str, str, str, bool)> {
+    [
+        ("posix-rename@openssh.com", "1", "posix-rename", true),
+        ("statvfs@openssh.com", "2", "statvfs", false),
+        ("fstatvfs@openssh.com", "2", "fstatvfs", false),
+        ("hardlink@openssh.com", "1", "hardlink", true),
+        ("fsync@openssh.com", "1", "fsync", true),
+        ("lsetstat@openssh.com", "1", "lsetstat", true),
+        ("limits@openssh.com", "1", "limits", false),
+        ("expand-path@openssh.com", "1", "expand-path", false),
+        ("copy-data", "1", "copy-data", true),
+        ("home-directory", "1", "home-directory", false),
+        ("users-groups-by-id@openssh.com", "1", "users-groups-by-id", false),
+    ]
+}
+
+// ---- dispatch ----
+
+/// Answers one request if a whole one has arrived.
+priv fn Server.process(mut s: Server) -> bool needs { Storage } fails { SftpErr, bssh.SshErr } {
+    if s.input.len() < 5 { return false }
+    let length = s.input.peek_u32(0)?.to_u64()
+    if length > MAX_MSG || length == 0 { fail SftpErr.BadMessage }
+    if s.input.len() < 4 + length { return false }
+    let b = bssh.SshBuf.from(s.input.ptr()[4..4 + length])?
+    // Whatever a handler leaves unread is discarded with the message.
+    s.input.consume(4 + length)?
+    let kind = b.get_u8()?
+
+    if kind == FXP_INIT {
+        s.on_init(mut b)?
+        return true
+    }
+    if !s.init_done { fail SftpErr.BadMessage }
+    let id = b.get_u32()?
+    if kind == FXP_EXTENDED {
+        s.on_extended(id, mut b)?
+    } else if request(kind) is .Some(r) {
+        if !s.permitted(r.0, r.1) {
+            Storage.refused(r.0)
+            s.status(id, FX_PERMISSION_DENIED)?
+        } else {
+            s.on_request(kind, id, mut b)?
+        }
+    } else {
+        s.status(id, FX_OP_UNSUPPORTED)?
+    }
+    true
+}
+
+priv fn Server.on_init(mut s: Server, mut b: bssh.SshBuf) fails { bssh.SshErr } {
+    s.version = b.get_u32()?
+    s.init_done = true
+    let m = bssh.SshBuf.new()
+    m.put_u8(FXP_VERSION)?
+    m.put_u32(VERSION)?
+    for e in extensions() {
+        if s.permitted(e.2, e.3) {
+            m.put_cstring(e.0)?
+            m.put_cstring(e.1)?
+        }
+    }
+    s.send(m)?
+}
+
+priv fn Server.on_request(mut s: Server, kind: u8, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    if kind == FXP_OPEN { s.on_open(id, mut b)? }
+    else if kind == FXP_CLOSE { s.on_close(id, mut b)? }
+    else if kind == FXP_READ { s.on_read(id, mut b)? }
+    else if kind == FXP_WRITE { s.on_write(id, mut b)? }
+    else if kind == FXP_STAT || kind == FXP_LSTAT {
+        let .Some(path) = s.path(mut b)? else { s.status(id, FX_BAD_MESSAGE)?; return }
+        try {
+            let a = Storage.stat(path, kind == FXP_STAT)?
+            s.attrs_reply(id, a)?
+        } catch {
+            StorageErr.NoSuchFile => s.status(id, FX_NO_SUCH_FILE)?,
+            StorageErr.PermissionDenied => s.status(id, FX_PERMISSION_DENIED)?,
+            StorageErr.Failure => s.status(id, FX_FAILURE)?,
+            StorageErr.BadMessage => s.status(id, FX_BAD_MESSAGE)?,
+            StorageErr.Unsupported => s.status(id, FX_OP_UNSUPPORTED)?,
+            e => fail e,
+        }
+    }
+    else if kind == FXP_FSTAT {
+        let slot = s.handle(mut b)?
+        let .Some(i) = s.file(slot) else { s.status(id, FX_FAILURE)?; return }
+        let r: Result<Attrs, StorageErr> = try Storage.fstat(s.handles[i].id)
+        match r {
+            .Ok(a) => s.attrs_reply(id, a)?,
+            .Err(e) => s.status(id, status_of(e))?,
+        }
+    }
+    else if kind == FXP_SETSTAT {
+        let path = s.path(mut b)?
+        let a = decode_attrs(mut b)?
+        let .Some(path) = path else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<(), StorageErr> = try Storage.setstat(path, a, true)
+        s.done(id, r.err())?
+    }
+    else if kind == FXP_FSETSTAT {
+        let slot = s.handle(mut b)?
+        let a = decode_attrs(mut b)?
+        let .Some(i) = s.file(slot) else { s.status(id, FX_FAILURE)?; return }
+        // Truncating needs a handle opened for writing.
+        if a.flags & ATTR_SIZE != 0u32 && s.handles[i].flags & FXF_WRITE == 0u32 {
+            s.status(id, FX_BAD_MESSAGE)?
+            return
+        }
+        let r: Result<(), StorageErr> = try Storage.fsetstat(s.handles[i].id, a)
+        s.done(id, r.err())?
+    }
+    else if kind == FXP_OPENDIR {
+        let .Some(path) = s.path(mut b)? else { s.status(id, FX_BAD_MESSAGE)?; return }
+        if s.open_handles() >= s.options.max_handles { s.status(id, FX_FAILURE)?; return }
+        let r: Result<u64, StorageErr> = try Storage.opendir(path)
+        match r {
+            .Ok(dir) => s.add_handle(id, Handle { open: true, dir: true, id: dir, flags: 0u32, path: path.clone(), pending: [] })?,
+            .Err(e) => s.status(id, status_of(e))?,
+        }
+    }
+    else if kind == FXP_READDIR { s.on_readdir(id, mut b)? }
+    else if kind == FXP_REMOVE || kind == FXP_RMDIR {
+        let .Some(path) = s.path(mut b)? else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<(), StorageErr> = if kind == FXP_REMOVE { try Storage.remove(path) } else { try Storage.rmdir(path) }
+        s.done(id, r.err())?
+    }
+    else if kind == FXP_MKDIR {
+        let path = s.path(mut b)?
+        let a = decode_attrs(mut b)?
+        let .Some(path) = path else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let mode = if a.flags & ATTR_PERMISSIONS != 0u32 { a.perm & 0o7777u32 } else { 0o777u32 }
+        let r: Result<(), StorageErr> = try Storage.mkdir(path, mode)
+        s.done(id, r.err())?
+    }
+    else if kind == FXP_REALPATH {
+        let .Some(path) = s.path(mut b)? else { s.status(id, FX_BAD_MESSAGE)?; return }
+        s.resolve(id, path)?
+    }
+    else if kind == FXP_RENAME {
+        let from = s.path(mut b)?
+        let to = s.path(mut b)?
+        let .Some(from) = from else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let .Some(to) = to else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<(), StorageErr> = try Storage.rename(from, to)
+        s.done(id, r.err())?
+    }
+    else if kind == FXP_READLINK {
+        let .Some(path) = s.path(mut b)? else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<Vec<u8>, StorageErr> = try Storage.readlink(path)
+        match r {
+            .Ok(target) => s.one_name(id, target)?,
+            .Err(e) => s.status(id, status_of(e))?,
+        }
+    }
+    else if kind == FXP_SYMLINK {
+        // OpenSSH sends the target first and the link second, unlike the draft.
+        let target = b.get_cstring()?
+        let path = s.path(mut b)?
+        let .Some(path) = path else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<(), StorageErr> = try Storage.symlink(target, path)
+        s.done(id, r.err())?
+    }
+}
+
+priv fn Server.resolve(mut s: Server, id: u32, path: [u8]) needs { Storage } fails { bssh.SshErr } {
+    let r: Result<Vec<u8>, StorageErr> = try Storage.realpath(path)
+    match r {
+        .Ok(full) => s.one_name(id, full)?,
+        .Err(e) => s.status(id, status_of(e))?,
+    }
+}
+
+priv fn Server.on_open(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let path = s.path(mut b)?
+    let flags = b.get_u32()?
+    let a = decode_attrs(mut b)?
+    let .Some(path) = path else { s.status(id, FX_BAD_MESSAGE)?; return }
+    let mode = if a.flags & ATTR_PERMISSIONS != 0u32 { a.perm } else { 0o666u32 }
+    if s.options.readonly && flags & (FXF_WRITE | FXF_APPEND | FXF_CREAT | FXF_TRUNC) != 0u32 {
+        Storage.refused("open")
+        s.status(id, FX_PERMISSION_DENIED)?
+        return
+    }
+    if s.open_handles() >= s.options.max_handles { s.status(id, FX_FAILURE)?; return }
+    // As with open(2), a handle with neither flag is for reading.
+    let access = if flags & (FXF_READ | FXF_WRITE) == 0u32 { flags | FXF_READ } else { flags }
+    let r: Result<u64, StorageErr> = try Storage.open(path, access, mode)
+    match r {
+        .Ok(file) => s.add_handle(id, Handle { open: true, dir: false, id: file, flags: access, path: path.clone(), pending: [] })?,
+        .Err(e) => s.status(id, status_of(e))?,
+    }
+}
+
+priv fn Server.on_close(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let .Some(i) = s.handle(mut b)? else { s.status(id, FX_NO_SUCH_FILE)?; return }
+    // The handle is gone whether or not the backend succeeds.
+    s.handles[i].open = false
+    s.handles[i].pending = []
+    if s.handles[i].dir {
+        Storage.closedir(s.handles[i].id)
+        s.status(id, FX_OK)?
+    } else {
+        let r: Result<(), StorageErr> = try Storage.close(s.handles[i].id)
+        s.done(id, r.err())?
+    }
+}
+
+priv fn Server.on_read(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let slot = s.handle(mut b)?
+    let offset = b.get_u64()?
+    let asked = b.get_u32()?.to_u64()
+    let .Some(i) = s.file(slot) else { s.status(id, FX_FAILURE)?; return }
+    if s.handles[i].flags & FXF_READ == 0u32 { s.status(id, FX_NO_SUCH_FILE)?; return }
+    let len = std.num.min(asked, MAX_DATA)
+    let data: Vec<u8> = []
+    if len > 0 {
+        let r: Result<Vec<u8>, StorageErr> = try Storage.read(s.handles[i].id, offset, len)
+        match move r {
+            .Ok(got) => data = got,
+            .Err(e) => { s.status(id, status_of(e))?; return },
+        }
+        if data.len() == 0 { s.status(id, FX_EOF)?; return }
+        data.truncate(std.num.min(data.len(), len))
+    }
+    let m = reply(FXP_DATA, id)?
+    m.put_string(data)?
+    s.send(m)?
+}
+
+priv fn Server.on_write(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let slot = s.handle(mut b)?
+    let offset = b.get_u64()?
+    let data = b.get_string()?
+    let .Some(i) = s.file(slot) else { s.status(id, FX_FAILURE)?; return }
+    if s.handles[i].flags & FXF_WRITE == 0u32 { s.status(id, FX_NO_SUCH_FILE)?; return }
+    let r: Result<(), StorageErr> = try Storage.write(s.handles[i].id, offset, data)
+    s.done(id, r.err())?
+}
+
+priv fn Server.on_readdir(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let .Some(i) = s.handle(mut b)? else { s.status(id, FX_FAILURE)?; return }
+    if !s.handles[i].dir { s.status(id, FX_FAILURE)?; return }
+    if s.handles[i].pending.len() == 0 {
+        let r: Result<Vec<DirEntry>, StorageErr> = try Storage.readdir(s.handles[i].id, BATCH)
+        match move r {
+            .Ok(entries) => s.handles[i].pending = entries,
+            .Err(e) => { s.status(id, status_of(e))?; return },
+        }
+    }
+    if s.handles[i].pending.len() == 0 { s.status(id, FX_EOF)?; return }
+
+    let now = Storage.now()
+    let names = bssh.SshBuf.new()
+    let count: u64 = 0
+    while count < BATCH && count < s.handles[i].pending.len() {
+        let one = bssh.SshBuf.new()
+        let a = s.handles[i].pending[count].attrs
+        let name: Vec<u8> = s.handles[i].pending[count].name.clone()
+        let user = Storage.user_name(a.uid)
+        let group = Storage.group_name(a.gid)
+        one.put_string(name)?
+        one.put_string(long_name(name, a, s.handles[i].pending[count].links, user, group, now))?
+        encode_attrs(mut one, a)?
+        // What does not fit goes in the next reply.
+        if names.len() + one.len() > MAX_MSG - 1024 { break }
+        names.putb(one)?
+        count += 1
+    }
+    if count == 0 { s.handles[i].pending = []; s.status(id, FX_FAILURE)?; return }
+    let rest: Vec<DirEntry> = []
+    let all = std.mem.replace(mut s.handles[i].pending, [])
+    let n: u64 = 0
+    for e in move all {
+        if n >= count { rest.push(e) }
+        n += 1
+    }
+    s.handles[i].pending = rest
+    let m = reply(FXP_NAME, id)?
+    m.put_u32(count.to_u32())?
+    m.putb(names)?
+    s.send(m)?
+}
+
+// ---- extensions ----
+
+priv fn Server.statvfs_reply(mut s: Server, id: u32, v: FsStats) fails { bssh.SshErr } {
+    let m = reply(FXP_EXTENDED_REPLY, id)?
+    for n in [v.bsize, v.frsize, v.blocks, v.bfree, v.bavail, v.files, v.ffree, v.favail, v.fsid, v.flag, v.namemax] {
+        m.put_u64(n)?
+    }
+    s.send(m)?
+}
+
+priv fn Server.on_extended(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let wanted = b.get_cstring()?
+    let short: str = ""
+    let writes = false
+    for e in extensions() {
+        if wanted == std.bytes.of_str(e.0) {
+            short = e.2.clone()
+            writes = e.3
+        }
+    }
+    if short == "" { s.status(id, FX_OP_UNSUPPORTED)?; return }
+    if !s.permitted(short, writes) {
+        Storage.refused(short)
+        s.status(id, FX_PERMISSION_DENIED)?
+        return
+    }
+
+    if short == "posix-rename" || short == "hardlink" {
+        let from = s.path(mut b)?
+        let to = s.path(mut b)?
+        let .Some(from) = from else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let .Some(to) = to else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<(), StorageErr> = if short == "hardlink" { try Storage.hardlink(from, to) } else { try Storage.posix_rename(from, to) }
+        s.done(id, r.err())?
+    } else if short == "statvfs" {
+        let .Some(path) = s.path(mut b)? else { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<FsStats, StorageErr> = try Storage.statvfs(path)
+        match r {
+            .Ok(v) => s.statvfs_reply(id, v)?,
+            .Err(e) => s.status(id, status_of(e))?,
+        }
+    } else if short == "fstatvfs" {
+        let slot = s.handle(mut b)?
+        let .Some(i) = s.file(slot) else { s.status(id, FX_FAILURE)?; return }
+        let r: Result<FsStats, StorageErr> = try Storage.statvfs(s.handles[i].path)
+        match r {
+            .Ok(v) => s.statvfs_reply(id, v)?,
+            .Err(e) => s.status(id, status_of(e))?,
+        }
+    } else if short == "fsync" {
+        let slot = s.handle(mut b)?
+        let .Some(i) = s.file(slot) else { s.status(id, FX_NO_SUCH_FILE)?; return }
+        let r: Result<(), StorageErr> = try Storage.fsync(s.handles[i].id)
+        s.done(id, r.err())?
+    } else if short == "lsetstat" {
+        let path = s.path(mut b)?
+        let a = decode_attrs(mut b)?
+        let .Some(path) = path else { s.status(id, FX_BAD_MESSAGE)?; return }
+        // A link has no size to set.
+        if a.flags & ATTR_SIZE != 0u32 { s.status(id, FX_BAD_MESSAGE)?; return }
+        let r: Result<(), StorageErr> = try Storage.setstat(path, a, false)
+        s.done(id, r.err())?
+    } else if short == "limits" {
+        let m = reply(FXP_EXTENDED_REPLY, id)?
+        m.put_u64(MAX_MSG)?
+        m.put_u64(MAX_DATA)?
+        m.put_u64(MAX_DATA)?
+        m.put_u64(s.options.max_handles)?
+        s.send(m)?
+    } else if short == "expand-path" {
+        s.on_expand(id, mut b)?
+    } else if short == "copy-data" {
+        s.on_copy_data(id, mut b)?
+    } else if short == "home-directory" {
+        let user = b.get_cstring()?
+        if user.len() != 0 && user != std.bytes.of_str(s.options.user) {
+            s.status(id, FX_FAILURE)?
+            return
+        }
+        s.one_name(id, std.bytes.of_str(s.options.home))?
+    } else {
+        s.on_users_groups(id, mut b)?
+    }
+}
+
+priv fn Server.on_expand(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let path = b.get_cstring()?
+    let tilde = path.len() > 0 && path[0] == '~'
+    let rest: Vec<u8> = []
+    if tilde {
+        // `~`, `~/x`, `~user` and `~user/x`, for this session's user only.
+        let slash = loop (i: u64 = 1) {
+            if i >= path.len() || path[i] == '/' { break i }
+            continue(i + 1)
+        }
+        let user: Vec<u8> = path[1..slash].to_vec()
+        if user.len() != 0 && user != std.bytes.of_str(s.options.user) {
+            s.status_with(id, FX_NO_SUCH_FILE, "no such user")?
+            return
+        }
+        // Further slashes must not restart from the root.
+        let from = loop (i: u64 = slash) {
+            if i >= path.len() || path[i] != '/' { break i }
+            continue(i + 1)
+        }
+        rest = path[from..path.len()].to_vec()
+    } else {
+        rest = path.clone()
+    }
+    let full = normalize(s.options.home, rest)
+    if full.len() > MAX_PATH { s.status(id, FX_BAD_MESSAGE)?; return }
+    s.resolve(id, full)?
+}
+
+priv fn Server.on_copy_data(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let from_slot = s.handle(mut b)?
+    let from_offset = b.get_u64()?
+    let length = b.get_u64()?
+    let to_slot = s.handle(mut b)?
+    let to_offset = b.get_u64()?
+    let .Some(from) = s.file(from_slot) else { s.status(id, FX_NO_SUCH_FILE)?; return }
+    let .Some(to) = s.file(to_slot) else { s.status(id, FX_NO_SUCH_FILE)?; return }
+    if s.handles[from].flags & FXF_READ == 0u32 || s.handles[to].flags & FXF_WRITE == 0u32 {
+        s.status(id, FX_NO_SUCH_FILE)?
+        return
+    }
+    let source = s.handles[from].id
+    let target = s.handles[to].id
+    // Never a file onto itself, which could grow without end.
+    if from == to || s.handles[from].path == s.handles[to].path || Storage.same_file(source, target) {
+        s.status(id, FX_FAILURE)?
+        return
+    }
+
+    // A length of 0 means to the end of the file.
+    let until_eof = length == 0
+    let left = if until_eof { 0xffff_ffff_ffff_ffffu64 } else { length }
+    let read_at = from_offset
+    let write_at = to_offset
+    let status = FX_OK
+    while left > 0 {
+        let r: Result<Vec<u8>, StorageErr> = try Storage.read(source, read_at, std.num.min(left, COPY_CHUNK))
+        let data: Vec<u8> = []
+        match move r {
+            .Ok(got) => data = got,
+            .Err(e) => { status = status_of(e); break },
+        }
+        let n = data.len()
+        if n == 0 {
+            if !until_eof { status = FX_EOF }
+            break
+        }
+        if n > left || read_at > 0xffff_ffff_ffff_ffffu64 - n || write_at > 0xffff_ffff_ffff_ffffu64 - n {
+            status = FX_FAILURE
+            break
+        }
+        let w: Result<(), StorageErr> = try Storage.write(target, write_at, data)
+        if w.err() is .Some(e) { status = status_of(e); break }
+        read_at += n
+        write_at += n
+        left -= n
+    }
+    s.status(id, status)?
+}
+
+priv fn Server.on_users_groups(mut s: Server, id: u32, mut b: bssh.SshBuf) needs { Storage } fails { bssh.SshErr } {
+    let uids = b.froms()?
+    let gids = b.froms()?
+    let users = bssh.SshBuf.new()
+    let groups = bssh.SshBuf.new()
+    while uids.len() != 0 {
+        users.put_string(Storage.user_name(uids.get_u32()?))?
+        if users.len() > MAX_DATA { s.status(id, FX_FAILURE)?; return }
+    }
+    while gids.len() != 0 {
+        groups.put_string(Storage.group_name(gids.get_u32()?))?
+        if users.len() + groups.len() > MAX_DATA { s.status(id, FX_FAILURE)?; return }
+    }
+    let m = reply(FXP_EXTENDED_REPLY, id)?
+    m.put_stringb(users)?
+    m.put_stringb(groups)?
+    s.send(m)?
+}

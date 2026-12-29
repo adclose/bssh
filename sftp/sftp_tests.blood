@@ -1,0 +1,462 @@
+namespace sshsftp
+
+priv fn options() -> Options { Options { home: "/home/u", user: "u" } }
+
+/// A request body under construction, without the length.
+priv fn req(kind: u8, id: u32) -> bssh.SshBuf fails { bssh.SshErr } { reply(kind, id)? }
+
+priv fn frame(m: bssh.SshBuf) -> Vec<u8> fails { bssh.SshErr } {
+    let out = bssh.SshBuf.new()
+    out.put_stringb(m)?
+    out.ptr().to_vec()
+}
+
+/// Sends one request and returns the one reply, without its length.
+priv fn call(mut s: Server, m: bssh.SshBuf) -> bssh.SshBuf needs { Storage } fails { SftpErr, bssh.SshErr } {
+    s.feed(frame(m)?)?
+    let out = bssh.SshBuf.from(s.take_output())?
+    let one: Vec<u8> = out.get_string()?
+    assert out.len() == 0
+    bssh.SshBuf.from(one)?
+}
+
+priv fn start(mut s: Server) needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = bssh.SshBuf.new()
+    m.put_u8(FXP_INIT)?
+    m.put_u32(3u32)?
+    let r = call(mut s, m)?
+    assert r.get_u8()? == FXP_VERSION
+}
+
+/// The status code of a reply, which must be a status.
+priv fn status(move r: bssh.SshBuf) -> u32 fails { bssh.SshErr } {
+    assert r.get_u8()? == FXP_STATUS
+    let _ = r.get_u32()?
+    r.get_u32()?
+}
+
+priv fn path_req(mut s: Server, kind: u8, path: str) -> u32 needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = req(kind, 1u32)?
+    m.put_cstring(path)?
+    status(call(mut s, m)?)?
+}
+
+priv fn two_paths(mut s: Server, kind: u8, a: str, b: str) -> u32 needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = req(kind, 1u32)?
+    m.put_cstring(a)?
+    m.put_cstring(b)?
+    status(call(mut s, m)?)?
+}
+
+priv fn mkdir(mut s: Server, path: str) -> u32 needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = req(FXP_MKDIR, 1u32)?
+    m.put_cstring(path)?
+    m.put_u32(0u32)?
+    status(call(mut s, m)?)?
+}
+
+priv fn extended(name: str) -> bssh.SshBuf fails { bssh.SshErr } {
+    let m = req(FXP_EXTENDED, 1u32)?
+    m.put_cstring(name)?
+    m
+}
+
+/// The handle string, or the status that came instead.
+priv fn open(mut s: Server, path: str, flags: u32) -> (Vec<u8>, u32) needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = req(FXP_OPEN, 1u32)?
+    m.put_cstring(path)?
+    m.put_u32(flags)?
+    m.put_u32(0u32)?
+    let r = call(mut s, m)?
+    let kind = r.get_u8()?
+    let _ = r.get_u32()?
+    if kind == FXP_HANDLE { return (r.get_string()?, FX_OK) }
+    ([], r.get_u32()?)
+}
+
+priv fn write(mut s: Server, h: [u8], offset: u64, data: str) -> u32 needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = req(FXP_WRITE, 1u32)?
+    m.put_string(h)?
+    m.put_u64(offset)?
+    m.put_cstring(data)?
+    status(call(mut s, m)?)?
+}
+
+/// The data, or the status that came instead.
+priv fn read(mut s: Server, h: [u8], offset: u64, len: u32) -> (Vec<u8>, u32) needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = req(FXP_READ, 1u32)?
+    m.put_string(h)?
+    m.put_u64(offset)?
+    m.put_u32(len)?
+    let r = call(mut s, m)?
+    let kind = r.get_u8()?
+    let _ = r.get_u32()?
+    if kind == FXP_DATA { return (r.get_string()?, FX_OK) }
+    ([], r.get_u32()?)
+}
+
+priv fn close(mut s: Server, h: [u8]) -> u32 needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let m = req(FXP_CLOSE, 1u32)?
+    m.put_string(h)?
+    status(call(mut s, m)?)?
+}
+
+priv fn put(mut s: Server, path: str, data: str) needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let (h, code) = open(mut s, path, FXF_WRITE | FXF_CREAT | FXF_TRUNC)?
+    assert code == FX_OK
+    assert write(mut s, h, 0, data)? == FX_OK
+    assert close(mut s, h)? == FX_OK
+}
+
+priv fn contents(mut s: Server, path: str) -> (Vec<u8>, u32) needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let (h, code) = open(mut s, path, FXF_READ)?
+    if code != FX_OK { return ([], code) }
+    let (data, got) = read(mut s, h, 0, 1000u32)?
+    assert close(mut s, h)? == FX_OK
+    (data, got)
+}
+
+priv fn has(mut s: Server, path: str, text: str) -> bool needs { Storage } fails { SftpErr, bssh.SshErr } {
+    let (data, code) = contents(mut s, path)?
+    code == FX_OK && data == std.bytes.of_str(text)
+}
+
+priv fn home(mut s: Server) needs { Storage } fails { SftpErr, bssh.SshErr } {
+    start(mut s)?
+    assert mkdir(mut s, "/home")? == FX_OK
+    assert mkdir(mut s, "/home/u")? == FX_OK
+}
+
+test "paths are normalized and cannot climb above the root" {
+    for (given, want) in [
+        ("", "/home/u"), (".", "/home/u"), ("a", "/home/u/a"), ("/a//b/./c/", "/a/b/c"),
+        ("..", "/home"), ("../../../../etc/passwd", "/etc/passwd"), ("/..", "/"),
+        ("/a/../..", "/"), ("a/..b/.c", "/home/u/a/..b/.c"),
+    ] {
+        assert normalize("/home/u", given) == std.bytes.of_str(want)
+    }
+}
+
+test "a file written is read back" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        home(mut s)?
+        put(mut s, "hello.txt", "hello world")?
+        assert has(mut s, "/home/u/hello.txt", "hello world")?
+        let (h, _) = open(mut s, "hello.txt", FXF_READ)?
+        let (tail, _) = read(mut s, h, 6, 100u32)?
+        assert tail == std.bytes.of_str("world")
+        let (_, at_end) = read(mut s, h, 11, 100u32)?
+        assert at_end == FX_EOF
+        let (_, far) = read(mut s, h, 0xffff_ffff_ffff_ffffu64, 100u32)?
+        assert far == FX_EOF
+        assert write(mut s, h, 0, "no")? == FX_NO_SUCH_FILE // opened for reading
+        assert close(mut s, h)? == FX_OK
+        assert close(mut s, h)? == FX_NO_SUCH_FILE
+    }
+}
+
+test "writes at any offset, appends and huge offsets" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        home(mut s)?
+        let (h, _) = open(mut s, "f", FXF_WRITE | FXF_CREAT)?
+        assert write(mut s, h, 3, "def")? == FX_OK
+        assert write(mut s, h, 0, "abc")? == FX_OK
+        assert write(mut s, h, 0xffff_ffff_ffff_fff0u64, "x")? == FX_FAILURE
+        assert write(mut s, h, 1000000000000, "x")? == FX_FAILURE
+        assert close(mut s, h)? == FX_OK
+        let (a, _) = open(mut s, "f", FXF_WRITE | FXF_APPEND)?
+        assert write(mut s, a, 0, "ghi")? == FX_OK
+        assert close(mut s, a)? == FX_OK
+        assert has(mut s, "f", "abcdefghi")?
+    }
+}
+
+test "an upload appears only when closed, and a dropped session leaves the old file" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        home(mut s)?
+        put(mut s, "keep", "old")?
+        let (h, _) = open(mut s, "keep", FXF_WRITE | FXF_TRUNC)?
+        assert write(mut s, h, 0, "half")? == FX_OK
+        let (new, _) = open(mut s, "new", FXF_WRITE | FXF_CREAT)?
+        assert write(mut s, new, 0, "half")? == FX_OK
+        assert path_req(mut s, FXP_STAT, "new")? == FX_NO_SUCH_FILE
+        s.close()
+        assert s.open_handles() == 0
+
+        let t = Server.new(options())
+        start(mut t)?
+        assert has(mut t, "keep", "old")?
+        assert path_req(mut t, FXP_STAT, "new")? == FX_NO_SUCH_FILE
+    }
+}
+
+test "read-only mode refuses every change and hides those extensions" {
+    provide { MemoryStorage(0u32) } {
+        let w = Server.new(options())
+        home(mut w)?
+        put(mut w, "f", "data")?
+
+        let s = Server.new(Options { home: "/home/u", user: "u", readonly: true })
+        let init = bssh.SshBuf.new()
+        init.put_u8(FXP_INIT)?
+        init.put_u32(3u32)?
+        let r = call(mut s, init)?
+        let _ = r.get_u8()?
+        let _ = r.get_u32()?
+        let offered: Vec<Vec<u8>> = []
+        while r.len() > 0 {
+            offered.push(r.get_string()?)
+            let _ = r.get_string()?
+        }
+        assert offered.len() == 6
+
+        assert has(mut s, "f", "data")?
+        for flags in [FXF_WRITE, FXF_CREAT, FXF_TRUNC, FXF_APPEND] {
+            let (_, code) = open(mut s, "f", flags)?
+            assert code == FX_PERMISSION_DENIED
+        }
+        assert path_req(mut s, FXP_REMOVE, "f")? == FX_PERMISSION_DENIED
+        assert path_req(mut s, FXP_RMDIR, "f")? == FX_PERMISSION_DENIED
+        assert mkdir(mut s, "d")? == FX_PERMISSION_DENIED
+        assert two_paths(mut s, FXP_RENAME, "f", "g")? == FX_PERMISSION_DENIED
+        assert two_paths(mut s, FXP_SYMLINK, "f", "g")? == FX_PERMISSION_DENIED
+        for name in ["posix-rename@openssh.com", "hardlink@openssh.com", "fsync@openssh.com", "lsetstat@openssh.com", "copy-data"] {
+            assert status(call(mut s, extended(name)?)?)? == FX_PERMISSION_DENIED
+        }
+        assert has(mut w, "f", "data")?
+    }
+}
+
+test "allow and deny lists" {
+    provide { MemoryStorage(0u32) } {
+        let w = Server.new(options())
+        home(mut w)?
+        let s = Server.new(Options { home: "/home/u", user: "u", allow: ["stat", "mkdir"], deny: ["mkdir"] })
+        start(mut s)?
+        assert mkdir(mut s, "d")? == FX_PERMISSION_DENIED
+        assert path_req(mut s, FXP_REMOVE, "d")? == FX_PERMISSION_DENIED
+        let (_, code) = open(mut s, "x", FXF_READ)?
+        assert code == FX_PERMISSION_DENIED
+        assert status(call(mut s, extended("limits@openssh.com")?)?)? == FX_PERMISSION_DENIED
+    }
+}
+
+test "a long directory is listed in batches" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        home(mut s)?
+        for i in 0..250u64 { put(mut s, "file$i", "x")? }
+        let m = req(FXP_OPENDIR, 1u32)?
+        m.put_cstring(".")?
+        let r = call(mut s, m)?
+        assert r.get_u8()? == FXP_HANDLE
+        let _ = r.get_u32()?
+        let h = r.get_string()?
+        let total: u64 = 0
+        let batches: u64 = 0
+        loop {
+            let next = req(FXP_READDIR, 2u32)?
+            next.put_string(h)?
+            let page = call(mut s, next)?
+            let kind = page.get_u8()?
+            let _ = page.get_u32()?
+            if kind == FXP_STATUS {
+                assert page.get_u32()? == FX_EOF
+                break
+            }
+            assert kind == FXP_NAME
+            let count = page.get_u32()?.to_u64()
+            assert count <= 100
+            for _ in 0..count {
+                let name = page.get_string()?
+                let line = page.get_string()?
+                assert line.len() > name.len() && line[0] == '-'
+                let _ = decode_attrs(mut page)?
+            }
+            total += count
+            batches += 1
+        }
+        assert total == 250 && batches == 3
+        assert close(mut s, h)? == FX_OK
+    }
+}
+
+test "the listing line looks like ls -l" {
+    let a = node_attrs(S_IFREG, 0o4755u32, 1234, 0u32)
+    let line = long_name("f", a, 1, "root", [], 0)
+    assert line == std.bytes.of_str("-rwsr-xr-x    1 root     1000         1234 Jan  1 00:00 f")
+    a.mtime = 1700000000u32
+    let old = long_name("f", a, 1, "root", [], 1800000000)
+    assert old == std.bytes.of_str("-rwsr-xr-x    1 root     1000         1234 Nov 14  2023 f")
+}
+
+test "rename does not replace, posix-rename does, and directories move with their contents" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        home(mut s)?
+        put(mut s, "a", "A")?
+        put(mut s, "b", "B")?
+        assert two_paths(mut s, FXP_RENAME, "a", "b")? == FX_FAILURE
+        let m = extended("posix-rename@openssh.com")?
+        m.put_cstring("a")?
+        m.put_cstring("b")?
+        assert status(call(mut s, m)?)? == FX_OK
+        assert has(mut s, "b", "A")?
+        assert mkdir(mut s, "d")? == FX_OK
+        put(mut s, "d/inner", "I")?
+        assert path_req(mut s, FXP_RMDIR, "d")? == FX_FAILURE
+        assert two_paths(mut s, FXP_RENAME, "d", "d/sub")? == FX_FAILURE
+        assert two_paths(mut s, FXP_RENAME, "d", "e")? == FX_OK
+        assert has(mut s, "e/inner", "I")?
+        assert path_req(mut s, FXP_REMOVE, "e")? == FX_FAILURE
+        assert path_req(mut s, FXP_REMOVE, "e/inner")? == FX_OK
+        assert path_req(mut s, FXP_RMDIR, "e")? == FX_OK
+    }
+}
+
+test "copy-data copies a range and never a file onto itself" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        home(mut s)?
+        put(mut s, "src", "0123456789")?
+        let (from, _) = open(mut s, "src", FXF_READ)?
+        let (to, _) = open(mut s, "dst", FXF_WRITE | FXF_CREAT)?
+        let (same, _) = open(mut s, "./src", FXF_WRITE)?
+        for (target, length, want) in [(to.clone(), 0u64, FX_OK), (to.clone(), 100u64, FX_EOF), (same.clone(), 0u64, FX_FAILURE)] {
+            let m = extended("copy-data")?
+            m.put_string(from)?
+            m.put_u64(2)?
+            m.put_u64(length)?
+            m.put_string(target)?
+            m.put_u64(0)?
+            assert status(call(mut s, m)?)? == want
+        }
+        assert close(mut s, to)? == FX_OK
+        assert has(mut s, "dst", "23456789")?
+    }
+}
+
+priv fn one_name(move r: bssh.SshBuf) -> Vec<u8> fails { bssh.SshErr } {
+    assert r.get_u8()? == FXP_NAME
+    let _ = r.get_u32()?
+    assert r.get_u32()? == 1u32
+    r.get_string()?
+}
+
+test "realpath, expand-path, home-directory and links" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        home(mut s)?
+        put(mut s, "f", "data")?
+        assert two_paths(mut s, FXP_SYMLINK, "f", "link")? == FX_OK
+        assert has(mut s, "link", "data")?
+        let m = req(FXP_READLINK, 1u32)?
+        m.put_cstring("link")?
+        assert one_name(call(mut s, m)?)? == std.bytes.of_str("f")
+        let rp = req(FXP_REALPATH, 1u32)?
+        rp.put_cstring("link")?
+        assert one_name(call(mut s, rp)?)? == std.bytes.of_str("/home/u/f")
+        for (given, want) in [("~", "/home/u"), ("~/x", "/home/u/x"), ("~u/x", "/home/u/x"), ("~//etc", "/home/u/etc"), ("x", "/home/u/x")] {
+            let e = extended("expand-path@openssh.com")?
+            e.put_cstring(given)?
+            assert one_name(call(mut s, e)?)? == std.bytes.of_str(want)
+        }
+        let other = extended("expand-path@openssh.com")?
+        other.put_cstring("~root")?
+        assert status(call(mut s, other)?)? == FX_NO_SUCH_FILE
+        let h = extended("home-directory")?
+        h.put_cstring("")?
+        assert one_name(call(mut s, h)?)? == std.bytes.of_str("/home/u")
+        // A link that points at itself must not loop forever.
+        assert two_paths(mut s, FXP_SYMLINK, "loop", "loop")? == FX_OK
+        let (_, code) = open(mut s, "loop", FXF_READ)?
+        assert code == FX_FAILURE
+    }
+}
+
+test "handles are limited, and their slots are reused" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(Options { home: "/", user: "u", max_handles: 2 })
+        start(mut s)?
+        let (a, _) = open(mut s, "a", FXF_WRITE | FXF_CREAT)?
+        let (_, _) = open(mut s, "b", FXF_WRITE | FXF_CREAT)?
+        let (_, full) = open(mut s, "c", FXF_WRITE | FXF_CREAT)?
+        assert full == FX_FAILURE
+        assert close(mut s, a)? == FX_OK
+        let (again, code) = open(mut s, "c", FXF_WRITE | FXF_CREAT)?
+        assert code == FX_OK && again == a
+        assert close(mut s, [9u8, 9u8, 9u8, 9u8])? == FX_NO_SUCH_FILE
+    }
+}
+
+test "requests out of order or oversized end the session" {
+    provide { MemoryStorage(0u32) } {
+        let early = Server.new(options())
+        let m = req(FXP_STAT, 1u32)?
+        m.put_cstring("x")?
+        let a: Option<()> = try early.feed(frame(m)?)
+        assert a.is_none()
+        let again: Option<()> = try early.feed([])
+        assert again.is_none()
+
+        for length in [[0u8, 0u8, 0u8, 0u8, 0u8], [0xffu8, 0xffu8, 0xffu8, 0xffu8, 0u8]] {
+            let s = Server.new(options())
+            let r: Option<()> = try s.feed(length)
+            assert r.is_none()
+        }
+    }
+}
+
+test "requests arriving one byte at a time are answered" {
+    provide { MemoryStorage(0u32) } {
+        let s = Server.new(options())
+        let m = bssh.SshBuf.new()
+        m.put_u8(FXP_INIT)?
+        m.put_u32(3u32)?
+        let wire = frame(m)?
+        for i in 0..wire.len() { s.feed(wire[i..i + 1])? }
+        assert s.take_output().len() > 0
+    }
+}
+
+test "arbitrary requests never trap" (seed: u64) {
+    provide { MemoryStorage(0u32) } {
+        let rng = std.rand.seeded(seed)
+        let names: [str; 6] = ["", "a", "../..", "/home/u/a", "d/e", "~"]
+        let exts: [str; 6] = ["copy-data", "expand-path@openssh.com", "users-groups-by-id@openssh.com", "posix-rename@openssh.com", "lsetstat@openssh.com", "fsync@openssh.com"]
+        for _ in 0..20 {
+            let s = Server.new(options())
+            start(mut s)?
+            for _ in 0..40 {
+                let kinds: [u8; 19] = [3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 200u8]
+                let kind = kinds[rng.below(19)]
+                let m = req(kind, rng.below(100).to_u32())?
+                if kind == FXP_EXTENDED { m.put_cstring(names[0])? }
+                // A plausible mix of names, handles and numbers, then damage.
+                for _ in 0..rng.below(6) {
+                    let pick = rng.below(5)
+                    if pick == 0 { m.put_cstring(names[rng.below(6)])? }
+                    else if pick == 1 {
+                        m.put_u32(4u32)?
+                        m.put_u32(rng.below(4).to_u32())?
+                    }
+                    else if pick == 2 { m.put_u32(rng.below(64).to_u32())? }
+                    else if pick == 3 { m.put_u64(rng.next())? }
+                    else { m.put_cstring(exts[rng.below(6)])? }
+                }
+                let data = frame(m)?
+                if data.len() > 9 && rng.below(3) == 0 {
+                    data[9 + rng.below(data.len() - 9)] = rng.below(256).to_u8()
+                }
+                let r: Option<()> = try s.feed(data)
+                let _ = s.take_output()
+                if r.is_none() { break }
+            }
+            s.close()
+            assert s.open_handles() == 0
+        }
+    }
+}

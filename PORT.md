@@ -44,4 +44,9 @@ Stage 2 (`keys/`) translated 2026-12-28, including certificates, passphrase-prot
 Stage 3 (`transport/`) translated 2026-12-29: `blood test` (60 tests in all), `check` and `lint` pass
 on macOS arm64, and the initial key exchange interoperates with OpenSSH 10.7p1 in both directions.
 `mac.c` was not needed (AES-GCM authenticates packets). Still to check: rekeying against OpenSSH,
-which needs stage 5's user authentication, and Linux. Stages 4 and 5 have not started.
+which needs stage 5's user authentication, and Linux.
+
+Stage 4 (`sftp/`) translated 2026-12-29: `blood test` (75 tests in all), `check` and `lint` pass on
+macOS arm64, and OpenSSH 10.7p1's `sftp` works against it with the in-memory backend. The system
+calls became a `Storage` service; `sftp-realpath.c` was not translated (paths are normalized by
+name). There is no disk or cloud backend. Stage 5 has not started.

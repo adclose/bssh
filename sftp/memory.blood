@@ -1,0 +1,480 @@
+// An in-memory `Storage`, for tests and as a model for backends. New here, not translated.
+//
+// Writes are staged and appear under the file's name only when the handle is closed; a
+// connection that drops first leaves what was there before.
+
+namespace sshsftp
+
+const MEM_FILE_MAX: u64 = 16777216
+const MEM_TOTAL_MAX: u64 = 67108864
+const MEM_NODE_MAX: u64 = 10000
+const MEM_LINK_HOPS: u64 = 8
+/// Applied to new files and directories, as a process umask would be.
+const MEM_UMASK: u32 = 0o022
+
+struct Node {
+    priv path: Vec<u8>,
+    priv attrs: Attrs,
+    priv data: Vec<u8>,
+    /// What a symbolic link points at.
+    priv target: Vec<u8>,
+}
+
+struct OpenFile {
+    priv live: bool,
+    priv id: u64,
+    priv path: Vec<u8>,
+    priv flags: u32,
+    priv attrs: Attrs,
+    priv data: Vec<u8>,
+}
+
+struct Listing {
+    priv id: u64,
+    priv entries: Vec<DirEntry>,
+    priv at: u64,
+}
+
+struct Memory {
+    priv nodes: Vec<Node>,
+    priv files: Vec<OpenFile>,
+    priv listings: Vec<Listing>,
+    priv next: u64,
+}
+
+priv fn node_attrs(kind: u32, mode: u32, size: u64, now: u32) -> Attrs {
+    Attrs {
+        flags: ATTR_SIZE | ATTR_UIDGID | ATTR_PERMISSIONS | ATTR_ACMODTIME,
+        size, uid: 1000u32, gid: 1000u32, perm: kind | (mode & 0o7777u32), atime: now, mtime: now,
+    }
+}
+
+priv fn Memory.new() -> Memory {
+    let nodes: Vec<Node> = []
+    nodes.push(Node { path: ['/'], attrs: node_attrs(S_IFDIR, 0o755u32, 0, 0u32), data: [], target: [] })
+    Memory { nodes, files: [], listings: [], next: 1 }
+}
+
+priv fn parent_of(path: [u8]) -> Vec<u8> {
+    let cut = loop (i: u64 = path.len) {
+        if i == 0 { break 0u64 }
+        if path[i - 1] == '/' { break i - 1 }
+        continue(i - 1)
+    }
+    if cut == 0 { ['/'] } else { path[0..cut].to_vec() }
+}
+
+priv fn base_of(path: [u8]) -> Vec<u8> {
+    let start = loop (i: u64 = path.len) {
+        if i == 0 || path[i - 1] == '/' { break i }
+        continue(i - 1)
+    }
+    path[start..path.len].to_vec()
+}
+
+/// Whether `path` lies under the directory `dir`.
+priv fn inside(path: [u8], dir: [u8]) -> bool {
+    if dir.len == 1 { return path.len > 1 }
+    path.len > dir.len && path[0..dir.len].to_vec() == dir.to_vec() && path[dir.len] == '/'
+}
+
+priv fn Memory.find(m: Memory, path: [u8]) -> Option<u64> {
+    let wanted = path.to_vec()
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].path == wanted { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Memory.need(m: Memory, path: [u8]) -> u64 fails { StorageErr } {
+    let .Some(i) = m.find(path) else { fail StorageErr.NoSuchFile }
+    i
+}
+
+priv fn Memory.need_parent(m: Memory, path: [u8]) fails { StorageErr } {
+    let parent = m.need(parent_of(path))?
+    if m.nodes[parent].attrs.perm & S_IFMT != S_IFDIR { fail StorageErr.NoSuchFile }
+}
+
+/// Follows links at the end of `path`. The result need not exist.
+priv fn Memory.follow(m: Memory, path: [u8]) -> Vec<u8> fails { StorageErr } {
+    let at: Vec<u8> = path.to_vec()
+    for _ in 0..MEM_LINK_HOPS {
+        let .Some(i) = m.find(at) else { return at }
+        if m.nodes[i].attrs.perm & S_IFMT != S_IFLNK { return at }
+        at = normalize(parent_of(at), m.nodes[i].target)
+    }
+    fail StorageErr.Failure
+}
+
+priv fn Memory.total(m: Memory) -> u64 {
+    let n: u64 = 0
+    for node in m.nodes { n += node.data.len() }
+    for f in m.files {
+        if f.live { n += f.data.len() }
+    }
+    n
+}
+
+priv fn Memory.add(mut m: Memory, path: [u8], attrs: Attrs, move data: Vec<u8>, move target: Vec<u8>) fails { StorageErr } {
+    if m.nodes.len() >= MEM_NODE_MAX { fail StorageErr.Failure }
+    m.nodes.push(Node { path: path.to_vec(), attrs, data, target })
+}
+
+priv fn Memory.drop_node(mut m: Memory, i: u64) fails { StorageErr } {
+    try { let _ = m.nodes.remove(i)? } catch { std.NotFound { .. } => fail StorageErr.Failure }
+}
+
+priv fn Memory.open(mut m: Memory, path: [u8], flags: u32, mode: u32, now: u32) -> u64 fails { StorageErr } {
+    let real = m.follow(path)?
+    let found = m.find(real)
+    let attrs = node_attrs(S_IFREG, mode & ~MEM_UMASK, 0, now)
+    let data: Vec<u8> = []
+    if found is .Some(i) {
+        if flags & (FXF_CREAT | FXF_EXCL) == FXF_CREAT | FXF_EXCL { fail StorageErr.Failure }
+        if m.nodes[i].attrs.perm & S_IFMT == S_IFDIR { fail StorageErr.Failure }
+        attrs = m.nodes[i].attrs
+        if flags & FXF_TRUNC == 0u32 { data = m.nodes[i].data.clone() }
+    } else {
+        if flags & FXF_CREAT == 0u32 { fail StorageErr.NoSuchFile }
+        m.need_parent(real)?
+    }
+    if m.total() + data.len() > MEM_TOTAL_MAX { fail StorageErr.Failure }
+    attrs.size = data.len()
+    let id = m.next
+    m.next += 1
+    let file = OpenFile { live: true, id, path: real, flags, attrs, data }
+    let slot = loop (i: u64 = 0) {
+        if i >= m.files.len() || !m.files[i].live { break i }
+        continue(i + 1)
+    }
+    if slot == m.files.len() { m.files.push(file) } else { m.files[slot] = file }
+    id
+}
+
+priv fn Memory.file(m: Memory, id: u64) -> u64 fails { StorageErr } {
+    for i in 0..m.files.len() {
+        if m.files[i].live && m.files[i].id == id { return i }
+    }
+    fail StorageErr.Failure
+}
+
+priv fn Memory.close(mut m: Memory, id: u64) fails { StorageErr } {
+    let i = m.file(id)?
+    m.files[i].live = false
+    let data = std.mem.replace(mut m.files[i].data, [])
+    if m.files[i].flags & FXF_WRITE == 0u32 { return }
+    let path: Vec<u8> = m.files[i].path.clone()
+    let attrs = m.files[i].attrs
+    attrs.size = data.len()
+    if m.find(path) is .Some(n) {
+        if m.nodes[n].attrs.perm & S_IFMT != S_IFREG { fail StorageErr.Failure }
+        m.nodes[n].data = data
+        m.nodes[n].attrs = attrs
+    } else {
+        m.need_parent(path)?
+        m.add(path, attrs, move data, [])?
+    }
+}
+
+priv fn Memory.abort(mut m: Memory, id: u64) {
+    for i in 0..m.files.len() {
+        if m.files[i].live && m.files[i].id == id {
+            m.files[i].live = false
+            m.files[i].data = []
+        }
+    }
+}
+
+priv fn Memory.read(m: Memory, id: u64, offset: u64, len: u64) -> Vec<u8> fails { StorageErr } {
+    let i = m.file(id)?
+    let size = m.files[i].data.len()
+    if offset >= size { return [] }
+    let n = std.num.min(len, size - offset)
+    m.files[i].data[offset..offset + n].to_vec()
+}
+
+priv fn Memory.resize(mut m: Memory, i: u64, size: u64) fails { StorageErr } {
+    let old = m.files[i].data.len()
+    if size > MEM_FILE_MAX || (size > old && m.total() + (size - old) > MEM_TOTAL_MAX) {
+        fail StorageErr.Failure
+    }
+    if size < old {
+        m.files[i].data.truncate(size)
+    } else {
+        for _ in old..size { m.files[i].data.push(0u8) }
+    }
+    m.files[i].attrs.size = size
+}
+
+priv fn Memory.write(mut m: Memory, id: u64, offset: u64, data: [u8], now: u32) fails { StorageErr } {
+    let i = m.file(id)?
+    let at = if m.files[i].flags & FXF_APPEND != 0u32 { m.files[i].data.len() } else { offset }
+    if at > MEM_FILE_MAX || data.len > MEM_FILE_MAX - at { fail StorageErr.Failure }
+    if at + data.len > m.files[i].data.len() { m.resize(i, at + data.len)? }
+    for k in 0..data.len { m.files[i].data[at + k] = data[k] }
+    m.files[i].attrs.mtime = now
+}
+
+priv fn apply(mut to: Attrs, from: Attrs) {
+    if from.flags & ATTR_PERMISSIONS != 0u32 { to.perm = (to.perm & S_IFMT) | (from.perm & 0o7777u32) }
+    if from.flags & ATTR_ACMODTIME != 0u32 {
+        to.atime = from.atime
+        to.mtime = from.mtime
+    }
+    if from.flags & ATTR_UIDGID != 0u32 {
+        to.uid = from.uid
+        to.gid = from.gid
+    }
+}
+
+priv fn Memory.fsetstat(mut m: Memory, id: u64, a: Attrs) fails { StorageErr } {
+    let i = m.file(id)?
+    if a.flags & ATTR_SIZE != 0u32 { m.resize(i, a.size)? }
+    apply(mut m.files[i].attrs, a)
+}
+
+priv fn Memory.stat(m: Memory, path: [u8], follow: bool) -> Attrs fails { StorageErr } {
+    let i = if follow { m.need(m.follow(path)?)? } else { m.need(path)? }
+    let a = m.nodes[i].attrs
+    a.size = if a.perm & S_IFMT == S_IFLNK { m.nodes[i].target.len() } else { m.nodes[i].data.len() }
+    a
+}
+
+priv fn Memory.setstat(mut m: Memory, path: [u8], a: Attrs, follow: bool) fails { StorageErr } {
+    let i = if follow { m.need(m.follow(path)?)? } else { m.need(path)? }
+    if a.flags & ATTR_SIZE != 0u32 {
+        if m.nodes[i].attrs.perm & S_IFMT != S_IFREG || a.size > MEM_FILE_MAX { fail StorageErr.Failure }
+        let old = m.nodes[i].data.len()
+        if a.size > old && m.total() + (a.size - old) > MEM_TOTAL_MAX { fail StorageErr.Failure }
+        if a.size < old {
+            m.nodes[i].data.truncate(a.size)
+        } else {
+            for _ in old..a.size { m.nodes[i].data.push(0u8) }
+        }
+        m.nodes[i].attrs.size = a.size
+    }
+    apply(mut m.nodes[i].attrs, a)
+}
+
+priv fn Memory.opendir(mut m: Memory, path: [u8]) -> u64 fails { StorageErr } {
+    let dir = m.need(m.follow(path)?)?
+    if m.nodes[dir].attrs.perm & S_IFMT != S_IFDIR { fail StorageErr.NoSuchFile }
+    let at: Vec<u8> = m.nodes[dir].path.clone()
+    let entries: Vec<DirEntry> = []
+    for n in m.nodes {
+        if n.path.len() > 1 && parent_of(n.path) == at {
+            entries.push(DirEntry { name: base_of(n.path), attrs: n.attrs, links: 1 })
+        }
+    }
+    let id = m.next
+    m.next += 1
+    m.listings.push(Listing { id, entries, at: 0 })
+    id
+}
+
+priv fn Memory.readdir(mut m: Memory, id: u64, max: u64) -> Vec<DirEntry> fails { StorageErr } {
+    for i in 0..m.listings.len() {
+        if m.listings[i].id != id { continue }
+        let out: Vec<DirEntry> = []
+        while out.len() < max && m.listings[i].at < m.listings[i].entries.len() {
+            let k = m.listings[i].at
+            out.push(DirEntry {
+                name: m.listings[i].entries[k].name.clone(),
+                attrs: m.listings[i].entries[k].attrs,
+                links: m.listings[i].entries[k].links,
+            })
+            m.listings[i].at = k + 1
+        }
+        return out
+    }
+    fail StorageErr.Failure
+}
+
+priv fn Memory.closedir(mut m: Memory, id: u64) {
+    let kept: Vec<Listing> = []
+    let all = std.mem.replace(mut m.listings, [])
+    for l in move all {
+        if l.id != id { kept.push(l) }
+    }
+    m.listings = kept
+}
+
+priv fn Memory.remove(mut m: Memory, path: [u8]) fails { StorageErr } {
+    let i = m.need(path)?
+    if m.nodes[i].attrs.perm & S_IFMT == S_IFDIR { fail StorageErr.Failure }
+    m.drop_node(i)?
+}
+
+priv fn Memory.mkdir(mut m: Memory, path: [u8], mode: u32, now: u32) fails { StorageErr } {
+    if m.find(path) is .Some(_) { fail StorageErr.Failure }
+    m.need_parent(path)?
+    m.add(path, node_attrs(S_IFDIR, mode & ~MEM_UMASK, 0, now), [], [])?
+}
+
+priv fn Memory.empty(m: Memory, dir: [u8]) -> bool {
+    for n in m.nodes {
+        if inside(n.path, dir) { return false }
+    }
+    true
+}
+
+priv fn Memory.rmdir(mut m: Memory, path: [u8]) fails { StorageErr } {
+    let i = m.need(path)?
+    if path.len == 1 || m.nodes[i].attrs.perm & S_IFMT != S_IFDIR || !m.empty(path) {
+        fail StorageErr.Failure
+    }
+    m.drop_node(i)?
+}
+
+priv fn Memory.rename(mut m: Memory, from: [u8], to: [u8], replace: bool) fails { StorageErr } {
+    let i = m.need(from)?
+    if from.len == 1 || inside(to, from) { fail StorageErr.Failure }
+    m.need_parent(to)?
+    if from.to_vec() == to.to_vec() {
+        if !replace { fail StorageErr.Failure }
+        return
+    }
+    let is_dir = m.nodes[i].attrs.perm & S_IFMT == S_IFDIR
+    if m.find(to) is .Some(j) {
+        if !replace { fail StorageErr.Failure }
+        let to_dir = m.nodes[j].attrs.perm & S_IFMT == S_IFDIR
+        if is_dir != to_dir || (to_dir && !m.empty(to)) { fail StorageErr.Failure }
+        m.drop_node(j)?
+    }
+    let old: Vec<u8> = from.to_vec()
+    for k in 0..m.nodes.len() {
+        if m.nodes[k].path == old || inside(m.nodes[k].path, from) {
+            let moved: Vec<u8> = to.to_vec()
+            append(mut moved, m.nodes[k].path[from.len..m.nodes[k].path.len()])
+            m.nodes[k].path = moved
+        }
+    }
+}
+
+priv fn Memory.symlink(mut m: Memory, target: [u8], path: [u8], now: u32) fails { StorageErr } {
+    if m.find(path) is .Some(_) { fail StorageErr.Failure }
+    m.need_parent(path)?
+    m.add(path, node_attrs(S_IFLNK, 0o777u32, target.len, now), [], target.to_vec())?
+}
+
+priv fn Memory.readlink(m: Memory, path: [u8]) -> Vec<u8> fails { StorageErr } {
+    let i = m.need(path)?
+    if m.nodes[i].attrs.perm & S_IFMT != S_IFLNK { fail StorageErr.Failure }
+    m.nodes[i].target.clone()
+}
+
+priv fn Memory.attrs_of(m: Memory, id: u64) -> Attrs fails { StorageErr } { m.files[m.file(id)?].attrs }
+
+priv fn Memory.statvfs(m: Memory, path: [u8]) -> FsStats fails { StorageErr } {
+    let _ = m.need(path)?
+    let block: u64 = 4096
+    let free = (MEM_TOTAL_MAX - std.num.min(m.total(), MEM_TOTAL_MAX)) / block
+    let files = MEM_NODE_MAX - std.num.min(m.nodes.len(), MEM_NODE_MAX)
+    FsStats {
+        bsize: block, frsize: block, blocks: MEM_TOTAL_MAX / block, bfree: free, bavail: free,
+        files: MEM_NODE_MAX, ffree: files, favail: files, namemax: 255,
+    }
+}
+
+/// A file tree that lives as long as the `provide` that made it. It needs no capability, so it
+/// has no clock: `time` (seconds since 1970) stamps every change and dates listings.
+pub layer MemoryStorage(time: u32): Storage {
+    let state: std.sync.Shared<std.sync.Mutex<Memory>> = std.sync.Shared.new_mutex<Memory>(Memory.new())
+
+    fn open(path: [u8], flags: u32, mode: u32) -> u64 fails { StorageErr } {
+        let r: Result<u64, StorageErr> = state.with_mutex { m => try { m.open(path, flags, mode, time)? } }
+        r?
+    }
+    fn close(file: u64) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.close(file)? } }
+        r?
+    }
+    fn abort(file: u64) { state.with_mutex { m => m.abort(file) } }
+    fn read(file: u64, offset: u64, len: u64) -> Vec<u8> fails { StorageErr } {
+        let r: Result<Vec<u8>, StorageErr> = state.with_mutex { m => try { m.read(file, offset, len)? } }
+        r?
+    }
+    fn write(file: u64, offset: u64, data: [u8]) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.write(file, offset, data, time)? } }
+        r?
+    }
+    fn fstat(file: u64) -> Attrs fails { StorageErr } {
+        let r: Result<Attrs, StorageErr> = state.with_mutex { m => try { m.attrs_of(file)? } }
+        r?
+    }
+    fn fsetstat(file: u64, attrs: Attrs) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.fsetstat(file, attrs)? } }
+        r?
+    }
+    /// Nothing to flush.
+    fn fsync(file: u64) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { let _ = m.attrs_of(file)? } }
+        r?
+    }
+    fn same_file(a: u64, b: u64) -> bool {
+        state.with_mutex { m => {
+            let x: Option<u64> = try m.file(a)
+            let y: Option<u64> = try m.file(b)
+            if x is .Some(i) && y is .Some(j) { m.files[i].path == m.files[j].path } else { false }
+        } }
+    }
+    fn stat(path: [u8], follow: bool) -> Attrs fails { StorageErr } {
+        let r: Result<Attrs, StorageErr> = state.with_mutex { m => try { m.stat(path, follow)? } }
+        r?
+    }
+    fn setstat(path: [u8], attrs: Attrs, follow: bool) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.setstat(path, attrs, follow)? } }
+        r?
+    }
+    fn opendir(path: [u8]) -> u64 fails { StorageErr } {
+        let r: Result<u64, StorageErr> = state.with_mutex { m => try { m.opendir(path)? } }
+        r?
+    }
+    fn readdir(dir: u64, max: u64) -> Vec<DirEntry> fails { StorageErr } {
+        let r: Result<Vec<DirEntry>, StorageErr> = state.with_mutex { m => try { m.readdir(dir, max)? } }
+        r?
+    }
+    fn closedir(dir: u64) { state.with_mutex { m => m.closedir(dir) } }
+    fn remove(path: [u8]) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.remove(path)? } }
+        r?
+    }
+    fn mkdir(path: [u8], mode: u32) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.mkdir(path, mode, time)? } }
+        r?
+    }
+    fn rmdir(path: [u8]) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.rmdir(path)? } }
+        r?
+    }
+    fn rename(from: [u8], to: [u8]) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.rename(from, to, false)? } }
+        r?
+    }
+    fn posix_rename(from: [u8], to: [u8]) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.rename(from, to, true)? } }
+        r?
+    }
+    fn hardlink(_from: [u8], _to: [u8]) fails { StorageErr } { fail StorageErr.Unsupported }
+    fn symlink(target: [u8], path: [u8]) fails { StorageErr } {
+        let r: Result<(), StorageErr> = state.with_mutex { m => try { m.symlink(target, path, time)? } }
+        r?
+    }
+    fn readlink(path: [u8]) -> Vec<u8> fails { StorageErr } {
+        let r: Result<Vec<u8>, StorageErr> = state.with_mutex { m => try { m.readlink(path)? } }
+        r?
+    }
+    fn realpath(path: [u8]) -> Vec<u8> fails { StorageErr } {
+        let r: Result<Vec<u8>, StorageErr> = state.with_mutex { m => try { m.follow(path)? } }
+        r?
+    }
+    fn statvfs(path: [u8]) -> FsStats fails { StorageErr } {
+        let r: Result<FsStats, StorageErr> = state.with_mutex { m => try { m.statvfs(path)? } }
+        r?
+    }
+    fn user_name(uid: u32) -> Vec<u8> { if uid == 1000u32 { ['s', 'f', 't', 'p'] } else { [] } }
+    fn group_name(gid: u32) -> Vec<u8> { if gid == 1000u32 { ['s', 'f', 't', 'p'] } else { [] } }
+    fn now() -> u64 { time.to_u64() }
+    fn refused(_request: str) {}
+}

@@ -4,14 +4,15 @@ An **unofficial** translation of parts of [OpenSSH](https://www.openssh.com/) in
 [Blood](https://github.com/anomalyco/blood). Not affiliated with or endorsed by the OpenSSH project.
 Translated from `openssh-portable` at `ff2488f5da81687e579b8ff3152755a85b82b4d0`.
 
-**Early work.** There is the SSH transport layer, but no user authentication, channels or SFTP yet, so
-it is not a usable SSH server or client. What exists:
+**Early work.** There is an SSH transport layer and an SFTP server, but no user authentication or
+channels to join them, so it is not a usable SSH server or client. What exists:
 
 | Package | Contents | Needs |
 | --- | --- | --- |
 | `bssh` (`wire/`) | Wire buffer (`sshbuf`) and error codes | Nothing: `caps: []`, no C |
 | `sshkey` (`keys/`) | Post-quantum keys, certificates, key files, `authorized_keys` | C code and OpenSSL 3.5+ |
 | `sshtransport` (`transport/`) | Version exchange, packets, key exchange, rekeying. Does no I/O | `sshkey` |
+| `sshsftp` (`sftp/`) | SFTP version 3 server over a storage interface you supply. Does no I/O | Nothing: `caps: []`, no C |
 
 See [PORT.md](PORT.md) for the plan. The translation was written with AI assistance (Claude) and has not been
 independently reviewed. Do not rely on it for security. Licensed as OpenSSH is; see [LICENCE](LICENCE) and the notice
@@ -26,6 +27,8 @@ blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path wire --nam
 blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path keys --name sshkey --allow-ffi
 # transport: add sshkey first, as above, which approves the C code it brings in
 blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path transport --name sshtransport --allow-ffi
+# SFTP server: no C code (brings bssh with it)
+blood pkg add https://github.com/adclose/bssh.git --tag v0.4.0 --path sftp --name sshsftp
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.
@@ -69,6 +72,34 @@ Checked against OpenSSH 10.7p1 on 2026-12-29 (macOS arm64), with each key exchan
 type: `ssh` against this server, and this client against `sshd -i`, through key exchange and the
 first encrypted messages. **Rekeying is tested only between two ends of this library**, because
 OpenSSH does not accept it before a user has logged in. The transport has not been tried on Linux.
+
+## SFTP
+
+```
+provide { sshsftp.MemoryStorage(now) } {             // or your own `Storage` layer
+    let s = sshsftp.Server.new(sshsftp.Options { home: "/home/u", user: "u" })
+    defer s.close()
+    s.feed(received)?                               // any failure ends the session
+    send(s.take_output())                           // then s.feed([])? until nothing comes out
+}
+```
+
+- Version 3, with OpenSSH's extensions: `posix-rename`, `statvfs`, `fstatvfs`, `hardlink`, `fsync`,
+  `lsetstat`, `limits`, `expand-path`, `copy-data`, `home-directory`, `users-groups-by-id`.
+- Read-only mode, and allow and deny lists by request name (exact names; OpenSSH takes patterns).
+- A backend is a `layer` for the `Storage` service in `sftp/storage.blood`, and declares its own
+  capabilities. `MemoryStorage` is the only one here; there is **no disk or cloud backend yet**.
+- Every path reaches the backend absolute and normalized, so `..` cannot climb above `/`. It is
+  resolved by name, which differs from the kernel when the path goes through a symbolic link.
+  **Keeping users inside their own directory, and links inside it, is the backend's job.**
+- A backend is told `close` when the client closes a file and `abort` when the session ends first,
+  so it can publish only complete uploads.
+- Listings show times in UTC. Storage calls block the session.
+
+Checked with OpenSSH 10.7p1's `sftp -D` against `MemoryStorage` on 2026-12-29 (macOS arm64):
+uploads and downloads up to 5 MB compared byte for byte, resuming both ways, listing, rename,
+symbolic links, `chmod`, `cp`, `df`, `rm` and `rmdir`. Not checked over an SSH connection, against
+a real filesystem, or on Linux.
 
 ## Keys
 

@@ -1,0 +1,123 @@
+// The storage interface the SFTP server runs on. It takes the place of the system calls in
+// OpenSSH's sftp-server.c. New here, not translated.
+
+namespace sshsftp
+
+/// What a backend can report. Each maps to an SFTP status, as `errno_to_portable` does.
+@derive(Copy, Eq, Show)
+pub enum StorageErr {
+    NoSuchFile,
+    PermissionDenied,
+    Failure,
+    BadMessage,
+    Unsupported,
+}
+
+// Open flags (`SSH2_FXF_*`).
+pub const FXF_READ: u32 = 0x01
+pub const FXF_WRITE: u32 = 0x02
+pub const FXF_APPEND: u32 = 0x04
+pub const FXF_CREAT: u32 = 0x08
+pub const FXF_TRUNC: u32 = 0x10
+pub const FXF_EXCL: u32 = 0x20
+
+// Which fields of `Attrs` are set (`SSH2_FILEXFER_ATTR_*`).
+pub const ATTR_SIZE: u32 = 0x01
+pub const ATTR_UIDGID: u32 = 0x02
+pub const ATTR_PERMISSIONS: u32 = 0x04
+pub const ATTR_ACMODTIME: u32 = 0x08
+pub const ATTR_EXTENDED: u32 = 0x8000_0000
+
+// File type bits of `Attrs.perm`, as in `st_mode`.
+pub const S_IFMT: u32 = 0o170000
+pub const S_IFDIR: u32 = 0o040000
+pub const S_IFREG: u32 = 0o100000
+pub const S_IFLNK: u32 = 0o120000
+
+/// File attributes. A field means something only if its bit is in `flags`.
+@derive(Copy)
+pub struct Attrs {
+    flags: u32 = 0u32,
+    size: u64 = 0,
+    uid: u32 = 0u32,
+    gid: u32 = 0u32,
+    perm: u32 = 0u32,
+    atime: u32 = 0u32,
+    mtime: u32 = 0u32,
+}
+
+pub struct DirEntry {
+    name: Vec<u8>,
+    attrs: Attrs,
+    links: u64,
+}
+
+/// The reply to `statvfs@openssh.com`.
+pub struct FsStats {
+    bsize: u64 = 0,
+    frsize: u64 = 0,
+    blocks: u64 = 0,
+    bfree: u64 = 0,
+    bavail: u64 = 0,
+    files: u64 = 0,
+    ffree: u64 = 0,
+    favail: u64 = 0,
+    fsid: u64 = 0,
+    flag: u64 = 0,
+    namemax: u64 = 255,
+}
+
+/// Where files live. Provide it with a `layer`.
+///
+/// Every path given to these operations is absolute and normalized: it starts with `/` and has
+/// no empty, `.` or `..` components. A backend that follows symbolic links must still keep what
+/// they point at inside what the user may reach, and `symlink` receives its target as the client
+/// sent it.
+///
+/// The server calls `close` when the client closes a handle and `abort` when the connection ends
+/// with the handle still open, so a backend can publish an upload only when it is complete.
+pub service Storage {
+    /// `flags` are `FXF_*`. Returns the backend's own id for the open file.
+    fn open(path: [u8], flags: u32, mode: u32) -> u64 fails { StorageErr };
+    fn close(file: u64) fails { StorageErr };
+    fn abort(file: u64);
+    /// At most `len` bytes; an empty result is end of file.
+    fn read(file: u64, offset: u64, len: u64) -> Vec<u8> fails { StorageErr };
+    /// All of `data` or a failure. A file opened with `FXF_APPEND` ignores `offset`.
+    fn write(file: u64, offset: u64, data: [u8]) fails { StorageErr };
+    fn fstat(file: u64) -> Attrs fails { StorageErr };
+    fn fsetstat(file: u64, attrs: Attrs) fails { StorageErr };
+    fn fsync(file: u64) fails { StorageErr };
+    /// Whether two open files are the same file, however they were named.
+    fn same_file(a: u64, b: u64) -> bool;
+
+    fn stat(path: [u8], follow: bool) -> Attrs fails { StorageErr };
+    fn setstat(path: [u8], attrs: Attrs, follow: bool) fails { StorageErr };
+
+    fn opendir(path: [u8]) -> u64 fails { StorageErr };
+    /// The next entries, at most `max`; none means the listing is finished.
+    fn readdir(dir: u64, max: u64) -> Vec<DirEntry> fails { StorageErr };
+    fn closedir(dir: u64);
+
+    fn remove(path: [u8]) fails { StorageErr };
+    fn mkdir(path: [u8], mode: u32) fails { StorageErr };
+    fn rmdir(path: [u8]) fails { StorageErr };
+    /// Must fail if `to` exists.
+    fn rename(from: [u8], to: [u8]) fails { StorageErr };
+    /// Replaces `to`.
+    fn posix_rename(from: [u8], to: [u8]) fails { StorageErr };
+    fn hardlink(from: [u8], to: [u8]) fails { StorageErr };
+    fn symlink(target: [u8], path: [u8]) fails { StorageErr };
+    fn readlink(path: [u8]) -> Vec<u8> fails { StorageErr };
+    /// Resolves links in an already normalized path.
+    fn realpath(path: [u8]) -> Vec<u8> fails { StorageErr };
+    fn statvfs(path: [u8]) -> FsStats fails { StorageErr };
+
+    /// The name for a user or group id, or empty if there is none.
+    fn user_name(uid: u32) -> Vec<u8>;
+    fn group_name(gid: u32) -> Vec<u8>;
+    /// Seconds since 1970, used to format listings.
+    fn now() -> u64;
+    /// A request was refused by read-only mode or the allow and deny lists, for audit.
+    fn refused(request: str);
+}
