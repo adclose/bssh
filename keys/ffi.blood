@@ -17,4 +17,13 @@ extern service Ossl {
     fn p384_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_p384_verify"
     fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) -> i32 = "bssh_bcrypt_pbkdf"
     fn aes256(gcm: i32, encrypt: i32, key: [u8], iv: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 = "bssh_aes256"
+    fn padding(mut out: [u8]) -> i32 = "bssh_padding"
+    fn mlkem_public(seed: [u8], mut pk: [u8]) -> i32 = "bssh_mlkem_public"
+    fn mlkem_encaps(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem_encaps"
+    fn mlkem_decaps(seed: [u8], ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem_decaps"
+    fn x25519_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_x25519_generate"
+    fn x25519_shared(sk: [u8], peer: [u8], mut out: [u8]) -> i32 = "bssh_x25519_shared"
+    fn p256_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_p256_generate"
+    fn p256_shared(sk: [u8], pk: [u8], peer: [u8], mut out: [u8]) -> i32 = "bssh_p256_shared"
+    fn gcm(encrypt: i32, key: [u8], iv: [u8], aad: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 = "bssh_gcm"
 }

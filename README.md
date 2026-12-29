@@ -4,12 +4,14 @@ An **unofficial** translation of parts of [OpenSSH](https://www.openssh.com/) in
 [Blood](https://github.com/anomalyco/blood). Not affiliated with or endorsed by the OpenSSH project.
 Translated from `openssh-portable` at `ff2488f5da81687e579b8ff3152755a85b82b4d0`.
 
-**Early work.** There is no SSH protocol here yet. What exists:
+**Early work.** There is the SSH transport layer, but no user authentication, channels or SFTP yet, so
+it is not a usable SSH server or client. What exists:
 
 | Package | Contents | Needs |
 | --- | --- | --- |
 | `bssh` (`wire/`) | Wire buffer (`sshbuf`) and error codes | Nothing: `caps: []`, no C |
 | `sshkey` (`keys/`) | Post-quantum keys, certificates, key files, `authorized_keys` | C code and OpenSSL 3.5+ |
+| `sshtransport` (`transport/`) | Version exchange, packets, key exchange, rekeying. Does no I/O | `sshkey` |
 
 See [PORT.md](PORT.md) for the plan. The translation was written with AI assistance (Claude) and has not been
 independently reviewed. Do not rely on it for security. Licensed as OpenSSH is; see [LICENCE](LICENCE) and the notice
@@ -19,9 +21,11 @@ at the top of each translated file.
 
 ```sh
 # the buffer only: no C code
-blood pkg add https://github.com/adclose/bssh.git --tag v0.2.0 --path wire --name bssh
+blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path wire --name bssh
 # keys (brings bssh with it)
-blood pkg add https://github.com/adclose/bssh.git --tag v0.2.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path keys --name sshkey --allow-ffi
+# transport: add sshkey first, as above, which approves the C code it brings in
+blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path transport --name sshtransport --allow-ffi
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.
@@ -37,6 +41,34 @@ declares the functions used, and `sh keys/check-abi.sh` checks it against real h
 blood test && blood check && blood lint
 sh keys/check-abi.sh            # pass the include directory if not /opt/homebrew/include
 ```
+
+## Transport
+
+```
+let t = sshtransport.Transport.client(trusted_host_key_blob)?   // or Transport.server(host_keys)?
+defer t.close()
+send(t.take_output())                 // your socket
+t.feed(received)?                     // any failure ends the connection
+if t.is_ready() { t.send(message)? }  // message type byte, then body
+let next = t.next_message()
+```
+
+- Key exchange: `mlkem768x25519-sha256` and `mlkem768nistp256-sha256`. Cipher:
+  `aes256-gcm@openssh.com`. No compression. There is nothing else to turn on.
+- A client must be given the server's host key, and accepts no other. Certificates are not yet
+  accepted as host keys.
+- Strict key exchange is required: a peer that does not offer it is refused.
+- Keys are replaced after 1 GiB in either direction (`set_rekey_bytes`), when the peer asks, or with
+  `start_rekey`. There is no time limit: with no I/O there is no clock, so call `start_rekey` yourself.
+- While keys are being replaced, `send` holds up to 1024 messages back.
+- It does not limit how long a handshake may take or how many connections exist. The caller must.
+- Packet padding comes straight from OpenSSL's generator; the physical sources are sampled for the
+  key exchange values, not again for every packet.
+
+Checked against OpenSSH 10.7p1 on 2026-12-29 (macOS arm64), with each key exchange and each host key
+type: `ssh` against this server, and this client against `sshd -i`, through key exchange and the
+first encrypted messages. **Rekeying is tested only between two ends of this library**, because
+OpenSSH does not accept it before a user has logged in. The transport has not been tried on Linux.
 
 ## Keys
 
@@ -81,7 +113,7 @@ memory, and it cannot cover copies made by the compiler, OpenSSL's own allocatio
 - Passphrase files with more than 1000 KDF rounds are refused. Files are written with
   `aes256-gcm@openssh.com`; `aes256-ctr` (the `ssh-keygen` default) is also read.
 - Unlike OpenSSH, loading a private key also requires it to match its own public key.
-- `shim.c`, `entropy.c` and `ossl.h` are new C that nobody else has reviewed.
+- `shim.c` (which now also does key exchange and packet encryption), `entropy.c` and `ossl.h` are new C that nobody else has reviewed.
 
 ## Differences from the C
 

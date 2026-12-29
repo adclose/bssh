@@ -1,0 +1,165 @@
+// Translated to Blood from OpenSSH's kex.c, kexgen.c, kexmlkem768x25519.c and
+// kexmlkem768ecdh.c (openssh-portable ff2488f5). Unofficial. The original notices are in NOTICES.
+//
+// The two ML-KEM-768 hybrids. There is no other key exchange.
+
+namespace sshtransport
+
+@derive(Copy, Eq, Show)
+pub enum KexAlg {
+    Mlkem768X25519,
+    Mlkem768Nistp256,
+}
+
+pub fn KexAlg.name(a: KexAlg) -> str {
+    match a {
+        .Mlkem768X25519 => "mlkem768x25519-sha256",
+        .Mlkem768Nistp256 => "mlkem768nistp256-sha256",
+    }
+}
+
+const MLKEM_SEED: u64 = 64
+const MLKEM_PK: u64 = 1184
+const MLKEM_CT: u64 = 1088
+
+priv fn KexAlg.ec_point(a: KexAlg) -> u64 {
+    match a { .Mlkem768X25519 => 32, .Mlkem768Nistp256 => 65 }
+}
+
+/// The client's ephemeral secrets while it waits for the reply.
+struct Ephemeral {
+    priv mlkem_seed: Vec<u8>,
+    priv ec_secret: Vec<u8>,
+    priv public: Vec<u8>,
+}
+
+fn Ephemeral.none() -> Ephemeral { Ephemeral { mlkem_seed: [], ec_secret: [], public: [] } }
+
+fn Ephemeral.wipe(mut e: Ephemeral) {
+    std.mem.volatile_zero(mut e.mlkem_seed)
+    std.mem.volatile_zero(mut e.ec_secret)
+}
+
+priv fn append(mut to: Vec<u8>, from: [u8]) {
+    for x in from { to.push(x) }
+}
+
+priv fn sha256(data: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr } {
+    let out = zeros(32)
+    crypto_ok(sshkey.Ossl.digest(256i32, data, mut out))?
+    out
+}
+
+priv fn ec_generate(alg: KexAlg, mut secret: [u8], mut public: [u8]) needs { sshkey.Ossl } fails { TransportErr } {
+    match alg {
+        .Mlkem768X25519 => crypto_ok(sshkey.Ossl.x25519_generate(mut secret, mut public))?,
+        .Mlkem768Nistp256 => crypto_ok(sshkey.Ossl.p256_generate(mut secret, mut public))?,
+    }
+}
+
+priv fn ec_shared(alg: KexAlg, secret: [u8], public: [u8], peer: [u8], mut out: [u8]) needs { sshkey.Ossl } fails { TransportErr } {
+    match alg {
+        .Mlkem768X25519 => crypto_ok(sshkey.Ossl.x25519_shared(secret, peer, mut out))?,
+        .Mlkem768Nistp256 => crypto_ok(sshkey.Ossl.p256_shared(secret, public, peer, mut out))?,
+    }
+}
+
+/// `K`, already encoded as the SSH string the exchange hash and key derivation use.
+priv fn combine(kem: [u8], ec: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    let both = bssh.SshBuf.new()
+    defer both.wipe()
+    both.put(kem)?
+    both.put(ec)?
+    let hash = sha256(both.ptr())?
+    defer std.mem.volatile_zero(mut hash)
+    let out = bssh.SshBuf.new()
+    defer out.wipe()
+    out.put_string(hash)?
+    out.ptr().to_vec()
+}
+
+/// The client's first message: ML-KEM public key, then the ECDH public key.
+priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Ossl } fails { TransportErr } {
+    let mlkem_seed = zeros(MLKEM_SEED)
+    errdefer std.mem.volatile_zero(mut mlkem_seed)
+    crypto_ok(sshkey.Ossl.random(mut mlkem_seed))?
+    let public = zeros(MLKEM_PK)
+    crypto_ok(sshkey.Ossl.mlkem_public(mlkem_seed, mut public))?
+    let ec_secret = zeros(32)
+    errdefer std.mem.volatile_zero(mut ec_secret)
+    let ec_public = zeros(alg.ec_point())
+    ec_generate(alg, mut ec_secret, mut ec_public)?
+    append(mut public, ec_public)
+    Ephemeral { mlkem_seed, ec_secret, public }
+}
+
+/// The server's half: returns its reply blob and the shared secret.
+priv fn kex_encapsulate(alg: KexAlg, client: [u8]) -> (Vec<u8>, Vec<u8>) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if client.len != MLKEM_PK + alg.ec_point() { fail TransportErr.KexFailed }
+    let reply = zeros(MLKEM_CT)
+    let kem = zeros(32)
+    defer std.mem.volatile_zero(mut kem)
+    crypto_ok(sshkey.Ossl.mlkem_encaps(client[0..MLKEM_PK], mut reply, mut kem))?
+    let secret = zeros(32)
+    defer std.mem.volatile_zero(mut secret)
+    let public = zeros(alg.ec_point())
+    ec_generate(alg, mut secret, mut public)?
+    let ec = zeros(32)
+    defer std.mem.volatile_zero(mut ec)
+    ec_shared(alg, secret, public, client[MLKEM_PK..client.len], mut ec)?
+    append(mut reply, public)
+    (reply, combine(kem, ec)?)
+}
+
+/// The client's half.
+priv fn kex_decapsulate(alg: KexAlg, e: Ephemeral, server: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if server.len != MLKEM_CT + alg.ec_point() { fail TransportErr.KexFailed }
+    let kem = zeros(32)
+    defer std.mem.volatile_zero(mut kem)
+    crypto_ok(sshkey.Ossl.mlkem_decaps(e.mlkem_seed, server[0..MLKEM_CT], mut kem))?
+    let ec = zeros(32)
+    defer std.mem.volatile_zero(mut ec)
+    let mine: Vec<u8> = e.public[MLKEM_PK..e.public.len()].to_vec()
+    ec_shared(alg, e.ec_secret, mine, server[MLKEM_CT..server.len], mut ec)?
+    combine(kem, ec)?
+}
+
+/// Everything the exchange hash `H` covers, in order (`kex_gen_hash`).
+struct Transcript {
+    client_version: Vec<u8>,
+    server_version: Vec<u8>,
+    /// KEXINIT payloads, message type included.
+    client_kexinit: Vec<u8>,
+    server_kexinit: Vec<u8>,
+    host_key: Vec<u8>,
+    client_public: Vec<u8>,
+    server_public: Vec<u8>,
+}
+
+priv fn exchange_hash(t: Transcript, secret: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    let b = bssh.SshBuf.new()
+    defer b.wipe()
+    b.put_string(t.client_version)?
+    b.put_string(t.server_version)?
+    b.put_string(t.client_kexinit)?
+    b.put_string(t.server_kexinit)?
+    b.put_string(t.host_key)?
+    b.put_string(t.client_public)?
+    b.put_string(t.server_public)?
+    b.put(secret)?
+    sha256(b.ptr())?
+}
+
+/// `derive_key` for outputs of at most one SHA-256 block, which is all
+/// AES-256-GCM needs: `HASH(K || H || letter || session_id)`.
+priv fn derive(secret: [u8], hash: [u8], letter: u8, session_id: [u8], len: u64) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } requires len <= 32 {
+    let b = bssh.SshBuf.new()
+    defer b.wipe()
+    b.put(secret)?
+    b.put(hash)?
+    b.put_u8(letter)?
+    b.put(session_id)?
+    let full = sha256(b.ptr())?
+    defer std.mem.volatile_zero(mut full)
+    full[0..len].to_vec()
+}

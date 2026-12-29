@@ -273,3 +273,204 @@ int bssh_aes256(int gcm, int encrypt, const unsigned char *key, size_t keylen,
     EVP_CIPHER_CTX_free(c);
     return r;
 }
+
+/* ---- Key exchange and transport encryption ---- */
+
+#define MLKEM_SEED 64
+#define MLKEM_PK 1184
+#define MLKEM_CT 1088
+
+/* Padding for packets: the generator's output, without sampling again. */
+int bssh_padding(unsigned char *out, size_t outlen) {
+    if (outlen > 512) return -1;
+    return RAND_bytes(out, (int)outlen) == 1 ? 1 : -1;
+}
+
+static EVP_PKEY *mlkem_from_seed(const unsigned char *seed, size_t seedlen) {
+    EVP_PKEY_CTX *c = NULL;
+    EVP_PKEY *k = NULL;
+    OSSL_PARAM p[2];
+    if (seedlen != MLKEM_SEED) return NULL;
+    p[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_KEM_SEED, (void *)seed, seedlen);
+    p[1] = OSSL_PARAM_construct_end();
+    c = EVP_PKEY_CTX_new_from_name(NULL, "ML-KEM-768", NULL);
+    if (c == NULL || EVP_PKEY_fromdata_init(c) <= 0 ||
+        EVP_PKEY_fromdata(c, &k, EVP_PKEY_KEYPAIR, p) <= 0)
+        k = NULL;
+    EVP_PKEY_CTX_free(c);
+    return k;
+}
+
+int bssh_mlkem_public(const unsigned char *seed, size_t seedlen, unsigned char *pk, size_t pklen) {
+    EVP_PKEY *k = pklen == MLKEM_PK ? mlkem_from_seed(seed, seedlen) : NULL;
+    size_t n = pklen;
+    int ok = k != NULL && EVP_PKEY_get_raw_public_key(k, pk, &n) == 1 && n == pklen;
+    EVP_PKEY_free(k);
+    return ok ? 1 : -1;
+}
+
+/* Returns 0 if the peer's public key is not acceptable. */
+int bssh_mlkem_encaps(const unsigned char *pk, size_t pklen, unsigned char *ct, size_t ctlen,
+    unsigned char *ss, size_t sslen) {
+    EVP_PKEY *k = NULL;
+    EVP_PKEY_CTX *c = NULL;
+    size_t cn = ctlen, sn = sslen;
+    int r = -1;
+    if (pklen != MLKEM_PK || ctlen != MLKEM_CT || sslen != 32 || bssh_mix_physical() < 0)
+        return -1;
+    k = EVP_PKEY_new_raw_public_key_ex(NULL, "ML-KEM-768", NULL, pk, pklen);
+    if (k == NULL) return 0;
+    c = EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL);
+    if (c != NULL && EVP_PKEY_encapsulate_init(c, NULL) == 1 &&
+        EVP_PKEY_encapsulate(c, ct, &cn, ss, &sn) == 1 && cn == ctlen && sn == sslen)
+        r = 1;
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(k);
+    return r;
+}
+
+int bssh_mlkem_decaps(const unsigned char *seed, size_t seedlen, const unsigned char *ct,
+    size_t ctlen, unsigned char *ss, size_t sslen) {
+    EVP_PKEY *k = ctlen == MLKEM_CT && sslen == 32 ? mlkem_from_seed(seed, seedlen) : NULL;
+    EVP_PKEY_CTX *c = k ? EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL) : NULL;
+    size_t sn = sslen;
+    int ok = c != NULL && EVP_PKEY_decapsulate_init(c, NULL) == 1 &&
+        EVP_PKEY_decapsulate(c, ss, &sn, ct, ctlen) == 1 && sn == sslen;
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(k);
+    return ok ? 1 : -1;
+}
+
+/* Runs the key agreement. 0 if the peer's value is rejected. */
+static int agree(EVP_PKEY *mine, EVP_PKEY *peer, unsigned char *out, size_t outlen) {
+    EVP_PKEY_CTX *c = mine ? EVP_PKEY_CTX_new_from_pkey(NULL, mine, NULL) : NULL;
+    size_t n = outlen;
+    int r = -1;
+    if (c != NULL && peer != NULL && EVP_PKEY_derive_init(c) == 1) {
+        r = EVP_PKEY_derive_set_peer(c, peer) == 1 &&
+            EVP_PKEY_derive(c, out, &n) == 1 && n == outlen;
+    } else if (peer == NULL) {
+        r = 0;
+    }
+    EVP_PKEY_CTX_free(c);
+    return r;
+}
+
+int bssh_x25519_generate(unsigned char *priv, size_t privlen, unsigned char *pub, size_t publen) {
+    size_t n = publen;
+    EVP_PKEY *k = NULL;
+    int ok = privlen == 32 && publen == 32 && bssh_mix_physical() >= 0 &&
+        RAND_priv_bytes(priv, 32) == 1 &&
+        (k = EVP_PKEY_new_raw_private_key_ex(NULL, "X25519", NULL, priv, 32)) != NULL &&
+        EVP_PKEY_get_raw_public_key(k, pub, &n) == 1 && n == 32;
+    EVP_PKEY_free(k);
+    return ok ? 1 : -1;
+}
+
+int bssh_x25519_shared(const unsigned char *priv, size_t privlen, const unsigned char *peer,
+    size_t peerlen, unsigned char *out, size_t outlen) {
+    EVP_PKEY *k = NULL, *p = NULL;
+    unsigned char zero = 0;
+    int r = -1;
+    if (privlen != 32 || outlen != 32) return -1;
+    if (peerlen != 32) return 0;
+    k = EVP_PKEY_new_raw_private_key_ex(NULL, "X25519", NULL, priv, 32);
+    p = EVP_PKEY_new_raw_public_key_ex(NULL, "X25519", NULL, peer, 32);
+    r = agree(k, p, out, outlen);
+    if (r == 1) {
+        for (int i = 0; i < 32; i++) zero |= out[i];
+        if (zero == 0) r = 0; /* RFC 7748: a small-order point */
+    }
+    EVP_PKEY_free(k);
+    EVP_PKEY_free(p);
+    return r;
+}
+
+/* A P-256 public point, plus the scalar when priv != NULL. NULL if off the curve. */
+static EVP_PKEY *p256_load(const unsigned char *pub, size_t publen, const BIGNUM *priv) {
+    OSSL_PARAM_BLD *b = OSSL_PARAM_BLD_new();
+    OSSL_PARAM *p = NULL;
+    EVP_PKEY_CTX *c = NULL, *chk = NULL;
+    EVP_PKEY *k = NULL;
+    if (publen != 65 || pub[0] != 4 || b == NULL ||
+        !OSSL_PARAM_BLD_push_utf8_string(b, OSSL_PKEY_PARAM_GROUP_NAME, "prime256v1", 0) ||
+        !OSSL_PARAM_BLD_push_octet_string(b, OSSL_PKEY_PARAM_PUB_KEY, pub, publen) ||
+        (priv && !OSSL_PARAM_BLD_push_BN(b, OSSL_PKEY_PARAM_PRIV_KEY, priv)) ||
+        (p = OSSL_PARAM_BLD_to_param(b)) == NULL ||
+        (c = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL)) == NULL ||
+        EVP_PKEY_fromdata_init(c) <= 0 ||
+        EVP_PKEY_fromdata(c, &k, priv ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, p) <= 0)
+        goto fail;
+    if ((chk = EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL)) == NULL ||
+        EVP_PKEY_public_check(chk) != 1)
+        goto fail;
+    goto out;
+ fail:
+    EVP_PKEY_free(k);
+    k = NULL;
+ out:
+    EVP_PKEY_CTX_free(chk); EVP_PKEY_CTX_free(c);
+    OSSL_PARAM_free(p); OSSL_PARAM_BLD_free(b);
+    return k;
+}
+
+int bssh_p256_generate(unsigned char *priv, size_t privlen, unsigned char *pub, size_t publen) {
+    EVP_PKEY *k = NULL;
+    BIGNUM *d = NULL;
+    size_t n = 0;
+    int ok = privlen == 32 && publen == 65 && bssh_mix_physical() >= 0 &&
+        (k = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256")) != NULL &&
+        EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_PRIV_KEY, &d) == 1 &&
+        BN_bn2binpad(d, priv, 32) == 32 &&
+        EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PUB_KEY, pub, publen, &n) == 1 && n == 65;
+    BN_clear_free(d);
+    EVP_PKEY_free(k);
+    return ok ? 1 : -1;
+}
+
+int bssh_p256_shared(const unsigned char *priv, size_t privlen, const unsigned char *pub,
+    size_t publen, const unsigned char *peer, size_t peerlen, unsigned char *out, size_t outlen) {
+    BIGNUM *d = privlen == 32 ? BN_bin2bn(priv, 32, NULL) : NULL;
+    EVP_PKEY *k = d && outlen == 32 ? p256_load(pub, publen, d) : NULL;
+    EVP_PKEY *p = k ? p256_load(peer, peerlen, NULL) : NULL;
+    int r = k ? agree(k, p, out, outlen) : -1;
+    EVP_PKEY_free(k);
+    EVP_PKEY_free(p);
+    BN_clear_free(d);
+    return r;
+}
+
+/*
+ * AES-256-GCM with associated data. out has the length of in; tag is 16 bytes.
+ * Returns 0 if the tag does not verify, and then out holds nothing.
+ */
+int bssh_gcm(int encrypt, const unsigned char *key, size_t keylen, const unsigned char *iv,
+    size_t ivlen, const unsigned char *aad, size_t aadlen, const unsigned char *in, size_t inlen,
+    unsigned char *out, size_t outlen, unsigned char *tag, size_t taglen) {
+    EVP_CIPHER_CTX *c = NULL;
+    int n = 0, m = 0, r = -1;
+    if (keylen != 32 || ivlen != 12 || taglen != 16 || inlen != outlen ||
+        inlen > 1 << 20 || aadlen > 64)
+        return -1;
+    c = EVP_CIPHER_CTX_new();
+    if (c == NULL ||
+        EVP_CipherInit_ex(c, EVP_aes_256_gcm(), NULL, key, iv, encrypt ? 1 : 0) != 1)
+        goto out;
+    if (!encrypt && EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, 16, tag) != 1)
+        goto out;
+    if (EVP_CipherUpdate(c, NULL, &n, aad, (int)aadlen) != 1 ||
+        EVP_CipherUpdate(c, out, &n, in, (int)inlen) != 1)
+        goto out;
+    if (EVP_CipherFinal_ex(c, out + n, &m) != 1) {
+        r = 0;
+        goto out;
+    }
+    if ((size_t)(n + m) != outlen ||
+        (encrypt && EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, 16, tag) != 1))
+        goto out;
+    r = 1;
+ out:
+    if (r != 1) OPENSSL_cleanse(out, outlen);
+    EVP_CIPHER_CTX_free(c);
+    return r;
+}

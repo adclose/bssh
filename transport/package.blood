@@ -1,0 +1,9 @@
+Package {
+    name: "sshtransport"
+    version: "0.3.0"
+    caps: []
+    deps: [
+        Dep { name: "bssh" }
+        Dep { name: "sshkey", allow_ffi: true }
+    ]
+}

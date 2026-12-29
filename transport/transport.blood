@@ -1,0 +1,584 @@
+// Translated to Blood from OpenSSH's packet.c and kex.c (openssh-portable ff2488f5). Unofficial.
+// The original notices are in NOTICES.
+//
+// The SSH transport layer as a state machine with no I/O: give it the bytes that
+// arrive with `feed`, send what `take_output` returns, and read messages for the
+// layers above with `next_message`.
+
+namespace sshtransport
+
+const MSG_DISCONNECT: u8 = 1
+const MSG_IGNORE: u8 = 2
+const MSG_UNIMPLEMENTED: u8 = 3
+const MSG_DEBUG: u8 = 4
+pub const MSG_SERVICE_REQUEST: u8 = 5
+pub const MSG_SERVICE_ACCEPT: u8 = 6
+const MSG_EXT_INFO: u8 = 7
+const MSG_KEXINIT: u8 = 20
+const MSG_NEWKEYS: u8 = 21
+const MSG_KEX_INIT: u8 = 30
+const MSG_KEX_REPLY: u8 = 31
+
+pub const VERSION: str = "SSH-2.0-bssh_0.3"
+const CIPHER: str = "aes256-gcm@openssh.com"
+const MAC: str = "hmac-sha2-256-etm@openssh.com"
+const STRICT_CLIENT: str = "kex-strict-c-v00@openssh.com"
+const STRICT_SERVER: str = "kex-strict-s-v00@openssh.com"
+const EXT_INFO_CLIENT: str = "ext-info-c"
+const SIG_ALGS: str = "ssh-mldsa87-p384,ssh-mldsa44-ed25519"
+
+const LINE_MAX: u64 = 8192
+const PRE_BANNER_LINES: u64 = 1024
+const EXT_INFO_MAX: u32 = 1024
+const QUEUE_MAX: u64 = 1024
+/// Default limit on bytes in either direction before the keys are replaced.
+pub const REKEY_BYTES: u64 = 1073741824
+const REKEY_PACKETS: u64 = 2147483648
+
+priv fn default_kex() -> Vec<KexAlg> { [.Mlkem768X25519, .Mlkem768Nistp256] }
+
+@derive(Copy, Eq, Show)
+priv enum Phase {
+    /// No exchange in progress.
+    Idle,
+    /// Our KEXINIT is out, the peer's has not arrived.
+    SentInit,
+    /// Server: waiting for the client's public value.
+    AwaitInit,
+    /// Client: waiting for the reply.
+    AwaitReply,
+    /// Waiting for the peer's NEWKEYS.
+    AwaitNewKeys,
+}
+
+/// One end of a connection. Nothing is wiped automatically: `defer t.close()`.
+pub struct Transport {
+    priv server: bool,
+    priv host_keys: Vec<sshkey.Key>,
+    /// Client only: the server's public key blob. Nothing else is accepted.
+    priv trusted: Vec<u8>,
+    priv kex_offer: Vec<KexAlg>,
+    priv rekey_bytes: u64,
+
+    priv input: bssh.SshBuf,
+    priv output: bssh.SshBuf,
+    priv messages: Vec<Vec<u8>>,
+    priv queued: Vec<Vec<u8>>,
+
+    priv peer_version: Vec<u8>,
+    priv have_version: bool,
+    priv pre_lines: u64,
+    priv dead: bool,
+
+    priv send_keys: Direction,
+    priv recv_keys: Direction,
+    priv next_recv_keys: Direction,
+    priv send_seq: u32,
+    priv recv_seq: u32,
+    priv sent: u64,
+    priv received: u64,
+    priv packets: u64,
+
+    priv phase: Phase,
+    priv sent_init: bool,
+    priv my_kexinit: Vec<u8>,
+    priv peer_kexinit: Vec<u8>,
+    priv alg: KexAlg,
+    priv host_alg: Vec<u8>,
+    priv ephemeral: Ephemeral,
+    priv session_id: Vec<u8>,
+    priv skip_guess: bool,
+    priv peer_ext_info: bool,
+    priv completed: u64,
+}
+
+priv fn make(server: bool, move host_keys: Vec<sshkey.Key>, move trusted: Vec<u8>) -> Transport needs { sshkey.Ossl } fails { bssh.SshErr } {
+    let t = Transport {
+        server, host_keys, trusted, kex_offer: default_kex(), rekey_bytes: REKEY_BYTES,
+        input: bssh.SshBuf.new(), output: bssh.SshBuf.new(), messages: [], queued: [],
+        peer_version: [], have_version: false, pre_lines: 0, dead: false,
+        send_keys: Direction.off(), recv_keys: Direction.off(),
+        next_recv_keys: Direction.off(),
+        send_seq: 0u32, recv_seq: 0u32, sent: 0, received: 0, packets: 0,
+        phase: .Idle, sent_init: false, my_kexinit: [], peer_kexinit: [],
+        alg: .Mlkem768X25519, host_alg: [], ephemeral: Ephemeral.none(),
+        session_id: [], skip_guess: false, peer_ext_info: false, completed: 0,
+    }
+    t.output.put(VERSION)?
+    t.output.put("\r\n")?
+    t
+}
+
+/// A server with one or more plain private host keys.
+pub fn Transport.server(move host_keys: Vec<sshkey.Key>) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if host_keys.len() == 0 { fail TransportErr.HostKeyRejected }
+    for k in host_keys {
+        if !k.has_private() || k.is_cert() { fail TransportErr.HostKeyRejected }
+    }
+    let none: Vec<u8> = []
+    make(true, move host_keys, move none)?
+}
+
+/// A client that accepts exactly the server key in `trusted` (a public key blob).
+/// There is no way to connect without one.
+pub fn Transport.client(trusted: [u8]) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if trusted.len == 0 { fail TransportErr.HostKeyRejected }
+    let no_keys: Vec<sshkey.Key> = []
+    let pinned = trusted.to_vec()
+    make(false, move no_keys, move pinned)?
+}
+
+/// Restricts or reorders the key exchanges offered. Call before the first `feed`.
+pub fn Transport.set_kex_algorithms(mut t: Transport, algorithms: Vec<KexAlg>) fails { TransportErr } {
+    if t.sent_init || algorithms.len() == 0 { fail TransportErr.NotReady }
+    t.kex_offer = algorithms.clone()
+}
+
+/// How many bytes may pass in either direction before the keys are replaced.
+pub fn Transport.set_rekey_bytes(mut t: Transport, bytes: u64) { t.rekey_bytes = bytes }
+
+/// Wipes keys and buffered data.
+pub fn Transport.close(mut t: Transport) {
+    t.dead = true
+    t.send_keys.wipe()
+    t.recv_keys.wipe()
+    t.next_recv_keys.wipe()
+    t.ephemeral.wipe()
+    for k in mut t.host_keys { k.wipe() }
+    t.input.wipe()
+    t.output.wipe()
+}
+
+/// Whether a key exchange has completed and messages can be sent.
+pub fn Transport.is_ready(t: Transport) -> bool { !t.dead && t.completed > 0 }
+/// Completed key exchanges, the first included.
+pub fn Transport.kex_count(t: Transport) -> u64 { t.completed }
+/// The first exchange hash, which user authentication signs over.
+pub fn Transport.session_id(t: Transport) -> Vec<u8> { t.session_id.clone() }
+pub fn Transport.kex_algorithm(t: Transport) -> KexAlg { t.alg }
+pub fn Transport.peer_version(t: Transport) -> Vec<u8> { t.peer_version.clone() }
+
+/// The bytes to send to the peer.
+pub fn Transport.take_output(mut t: Transport) -> Vec<u8> {
+    let out: Vec<u8> = t.output.ptr().to_vec()
+    t.output.reset()
+    out
+}
+
+/// The next message for the layers above: type byte, then body.
+pub fn Transport.next_message(mut t: Transport) -> Option<Vec<u8>> {
+    if t.messages.len() == 0 { return .None }
+    let first: Option<Vec<u8>> = try t.messages.remove(0)
+    first
+}
+
+priv fn Transport.write(mut t: Transport, payload: [u8]) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    let before = t.output.len()
+    seal(mut t.send_keys, payload, mut t.output)?
+    let wrapped = t.send_seq == 0xffff_ffffu32
+    if wrapped && t.completed == 0 { fail TransportErr.Protocol }
+    t.send_seq = if wrapped { 0u32 } else { t.send_seq + 1u32 }
+    t.sent += t.output.len() - before
+    t.packets += 1
+}
+
+/// Sends a message from the layers above. Held back while keys are being replaced.
+pub fn Transport.send(mut t: Transport, payload: [u8]) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if !t.is_ready() { fail TransportErr.NotReady }
+    // Checked here, so that a message held back for a rekey cannot fail later.
+    if payload.len == 0 || payload.len > PACKET_MAX_SIZE - 64 { fail TransportErr.BadPacket }
+    if payload[0] != MSG_SERVICE_REQUEST && payload[0] != MSG_SERVICE_ACCEPT && payload[0] < 50u8 {
+        fail TransportErr.Protocol
+    }
+    if t.sent_init {
+        if t.queued.len() >= QUEUE_MAX { fail TransportErr.TooMuchQueued }
+        t.queued.push(payload.to_vec())
+        return
+    }
+    t.write(payload)?
+    if t.sent >= t.rekey_bytes || t.packets >= REKEY_PACKETS { t.send_kexinit()? }
+}
+
+/// Sends SSH_MSG_DISCONNECT and closes. `reason` is an RFC 4253 reason code.
+pub fn Transport.disconnect(mut t: Transport, reason: u32, message: str) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if t.dead { return }
+    let b = bssh.SshBuf.new()
+    b.put_u8(MSG_DISCONNECT)?
+    b.put_u32(reason)?
+    b.put_cstring(message)?
+    b.put_cstring("")?
+    t.write(b.ptr())?
+    t.dead = true
+}
+
+priv fn Transport.kex_names(t: Transport) -> str {
+    let out = ""
+    for a in t.kex_offer {
+        if out.len() > 0 { out.push(",") }
+        out.push(a.name())
+    }
+    // Markers, never chosen as algorithms.
+    out.push(",")
+    out.push(if t.server { STRICT_SERVER } else { STRICT_CLIENT })
+    if !t.server {
+        out.push(",")
+        out.push(EXT_INFO_CLIENT)
+    }
+    out
+}
+
+priv fn Transport.host_key_names(t: Transport) -> str {
+    if !t.server { return SIG_ALGS.clone() }
+    let out = ""
+    for k in t.host_keys {
+        if out.len() > 0 { out.push(",") }
+        out.push(k.type_name())
+    }
+    out
+}
+
+/// Starts replacing the keys.
+pub fn Transport.start_rekey(mut t: Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if !t.is_ready() { fail TransportErr.NotReady }
+    t.send_kexinit()?
+}
+
+/// Sends our KEXINIT, unless it is already out.
+priv fn Transport.send_kexinit(mut t: Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if t.sent_init { return }
+    let cookie = zeros(16)
+    crypto_ok(sshkey.Ossl.random(mut cookie))?
+    let b = bssh.SshBuf.new()
+    b.put_u8(MSG_KEXINIT)?
+    b.put(cookie)?
+    b.put_cstring(t.kex_names())?
+    b.put_cstring(t.host_key_names())?
+    b.put_cstring(CIPHER)?
+    b.put_cstring(CIPHER)?
+    b.put_cstring(MAC)?
+    b.put_cstring(MAC)?
+    b.put_cstring("none")?
+    b.put_cstring("none")?
+    b.put_cstring("")?
+    b.put_cstring("")?
+    b.put_u8(0u8)? // no guessed packet follows
+    b.put_u32(0u32)?
+    t.my_kexinit = b.ptr().to_vec()
+    t.write(b.ptr())?
+    t.sent_init = true
+    if t.phase == .Idle { t.phase = .SentInit }
+}
+
+/// A comma-separated name list.
+priv fn names(list: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let current: Vec<u8> = []
+    for c in list {
+        if c == ',' {
+            if current.len() > 0 { out.push(current.clone()) }
+            current.clear()
+        } else {
+            current.push(c)
+        }
+    }
+    if current.len() > 0 { out.push(current) }
+    out
+}
+
+priv fn contains(list: Vec<Vec<u8>>, name: str) -> bool {
+    let wanted = std.bytes.of_str(name)
+    for n in list {
+        if n == wanted { return true }
+    }
+    false
+}
+
+/// The first name on the client's list that the server also has (RFC 4253 7.1).
+priv fn choose(client: Vec<Vec<u8>>, server: Vec<Vec<u8>>) -> Vec<u8> fails { TransportErr } {
+    for c in client {
+        for s in server {
+            if c == s { return c.clone() }
+        }
+    }
+    fail TransportErr.NoCommonAlgorithm
+}
+
+priv fn parse_kexinit(payload: [u8]) -> (Vec<Vec<Vec<u8>>>, bool) fails { TransportErr, bssh.SshErr } {
+    let b = bssh.SshBuf.from(payload)?
+    if b.get_u8()? != MSG_KEXINIT { fail TransportErr.Protocol }
+    b.consume(16)?
+    let lists: Vec<Vec<Vec<u8>>> = []
+    for _ in 0..10 {
+        lists.push(names(b.peek_string()?))
+        b.skip_string()?
+    }
+    let follows = b.get_u8()? != 0u8
+    let _ = b.get_u32()?
+    if b.len() != 0 { fail TransportErr.BadPacket }
+    (lists, follows)
+}
+
+priv fn Transport.on_kexinit(mut t: Transport, payload: [u8], seq: u32) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if t.phase != .Idle && t.phase != .SentInit { fail TransportErr.Protocol }
+    t.peer_kexinit = payload.to_vec()
+    t.send_kexinit()?
+    let (mine, _) = parse_kexinit(t.my_kexinit)?
+    let (peer, follows) = parse_kexinit(payload)?
+    let client = if t.server { peer.clone() } else { mine.clone() }
+    let server = if t.server { mine.clone() } else { peer.clone() }
+
+    if t.completed == 0 {
+        // Strict ordering closes the prefix-truncation attack; peers without it
+        // are refused. Every peer that speaks ML-KEM has it.
+        let marker = if t.server { STRICT_CLIENT } else { STRICT_SERVER }
+        if !contains(peer[0], marker) { fail TransportErr.NoCommonAlgorithm }
+        if seq != 0u32 { fail TransportErr.Protocol }
+        t.peer_ext_info = t.server && contains(peer[0], EXT_INFO_CLIENT)
+    }
+
+    // The offers hold only real algorithm names, so a marker can never be chosen.
+    let ours: Vec<Vec<u8>> = []
+    for a in t.kex_offer { ours.push(std.bytes.of_str(a.name())) }
+    let chosen = if t.server { choose(client[0], ours)? } else { choose(ours, server[0])? }
+    if chosen == std.bytes.of_str(KexAlg.Mlkem768X25519.name()) {
+        t.alg = .Mlkem768X25519
+    } else if chosen == std.bytes.of_str(KexAlg.Mlkem768Nistp256.name()) {
+        t.alg = .Mlkem768Nistp256
+    } else {
+        fail TransportErr.NoCommonAlgorithm
+    }
+    t.host_alg = choose(client[1], server[1])?
+    for i in [2u64, 3u64] {
+        if !contains(client[i], CIPHER) || !contains(server[i], CIPHER) { fail TransportErr.NoCommonAlgorithm }
+    }
+    for i in [6u64, 7u64] {
+        if !contains(client[i], "none") || !contains(server[i], "none") { fail TransportErr.NoCommonAlgorithm }
+    }
+
+    // A guessed packet is discarded if the guess was wrong.
+    t.skip_guess = follows && (peer[0].len() == 0 || mine[0].len() == 0 || peer[0][0] != mine[0][0]
+        || peer[1].len() == 0 || mine[1].len() == 0 || peer[1][0] != mine[1][0])
+
+    if t.server {
+        t.phase = .AwaitInit
+    } else {
+        let e = kex_keypair(t.alg)?
+        let b = bssh.SshBuf.new()
+        b.put_u8(MSG_KEX_INIT)?
+        b.put_string(e.public)?
+        t.write(b.ptr())?
+        t.ephemeral = e
+        t.phase = .AwaitReply
+    }
+}
+
+priv fn Transport.transcript(t: Transport, host_key: [u8], client_public: [u8], server_public: [u8]) -> Transcript {
+    let mine = std.bytes.of_str(VERSION)
+    Transcript {
+        client_version: if t.server { t.peer_version.clone() } else { mine.clone() },
+        server_version: if t.server { mine.clone() } else { t.peer_version.clone() },
+        client_kexinit: if t.server { t.peer_kexinit.clone() } else { t.my_kexinit.clone() },
+        server_kexinit: if t.server { t.my_kexinit.clone() } else { t.peer_kexinit.clone() },
+        host_key: host_key.to_vec(),
+        client_public: client_public.to_vec(),
+        server_public: server_public.to_vec(),
+    }
+}
+
+/// Derives both directions, sends NEWKEYS and switches the sending side.
+priv fn Transport.install(mut t: Transport, secret: [u8], hash: [u8]) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if t.session_id.len() == 0 { t.session_id = hash.to_vec() }
+    let c2s = Direction {
+        on: true,
+        key: derive(secret, hash, 'C', t.session_id, 32)?,
+        iv: derive(secret, hash, 'A', t.session_id, 12)?,
+    }
+    let s2c = Direction {
+        on: true,
+        key: derive(secret, hash, 'D', t.session_id, 32)?,
+        iv: derive(secret, hash, 'B', t.session_id, 12)?,
+    }
+    let newkeys: [u8; 1] = [MSG_NEWKEYS]
+    t.write(newkeys)?
+    t.send_keys.wipe()
+    if t.server {
+        t.send_keys = s2c
+        t.next_recv_keys = c2s
+    } else {
+        t.send_keys = c2s
+        t.next_recv_keys = s2c
+    }
+    // Strict KEX: numbering restarts after each NEWKEYS.
+    t.send_seq = 0u32
+    t.sent = 0
+    t.packets = 0
+    t.phase = .AwaitNewKeys
+}
+
+priv fn Transport.on_kex_init(mut t: Transport, mut body: bssh.SshBuf) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let client_public = body.get_string()?
+    if body.len() != 0 { fail TransportErr.BadPacket }
+    let index = loop (i: u64 = 0) {
+        if i >= t.host_keys.len() { fail TransportErr.NoCommonAlgorithm }
+        if std.bytes.of_str(t.host_keys[i].type_name()) == t.host_alg { break i }
+        continue(i + 1)
+    }
+    let host_key = t.host_keys[index].to_blob()?
+    let (reply, secret) = kex_encapsulate(t.alg, client_public)?
+    defer std.mem.volatile_zero(mut secret)
+    let hash = exchange_hash(t.transcript(host_key, client_public, reply), secret)?
+    let signature = t.host_keys[index].sign(hash)?
+
+    let b = bssh.SshBuf.new()
+    b.put_u8(MSG_KEX_REPLY)?
+    b.put_string(host_key)?
+    b.put_string(reply)?
+    b.put_string(signature)?
+    t.write(b.ptr())?
+    t.install(secret, hash)?
+
+    if t.completed == 0 && t.peer_ext_info {
+        let ext = bssh.SshBuf.new()
+        ext.put_u8(MSG_EXT_INFO)?
+        ext.put_u32(1u32)?
+        ext.put_cstring("server-sig-algs")?
+        ext.put_cstring(SIG_ALGS)?
+        t.write(ext.ptr())?
+    }
+}
+
+priv fn Transport.on_kex_reply(mut t: Transport, mut body: bssh.SshBuf) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let host_key = body.get_string()?
+    let reply = body.get_string()?
+    let signature = body.get_string()?
+    if body.len() != 0 { fail TransportErr.BadPacket }
+    if host_key != t.trusted { fail TransportErr.HostKeyRejected }
+    let key = sshkey.Key.from_blob(host_key)?
+    if std.bytes.of_str(key.type_name()) != t.host_alg { fail TransportErr.HostKeyRejected }
+
+    let secret = kex_decapsulate(t.alg, t.ephemeral, reply)?
+    defer std.mem.volatile_zero(mut secret)
+    let hash = exchange_hash(t.transcript(host_key, t.ephemeral.public, reply), secret)?
+    key.verify(signature, hash)?
+    t.ephemeral.wipe()
+    t.ephemeral = Ephemeral.none()
+    t.install(secret, hash)?
+}
+
+priv fn Transport.on_newkeys(mut t: Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if !t.next_recv_keys.on { fail TransportErr.Protocol }
+    t.recv_keys.wipe()
+    t.recv_keys = std.mem.replace(mut t.next_recv_keys, Direction.off())
+    t.recv_seq = 0u32
+    t.received = 0
+    t.completed += 1
+    t.sent_init = false
+    t.phase = .Idle
+    for payload in t.queued { t.write(payload)? }
+    t.queued.clear()
+}
+
+priv fn Transport.on_packet(mut t: Transport, payload: [u8], seq: u32) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let kind = payload[0]
+    let body = bssh.SshBuf.from(payload[1..payload.len])?
+
+    // Under strict KEX the first exchange admits nothing but its own messages.
+    let first = t.completed == 0
+    if kind == MSG_DISCONNECT { fail TransportErr.PeerDisconnected }
+    if t.skip_guess && kind != MSG_KEXINIT {
+        t.skip_guess = false
+        return
+    }
+    if kind == MSG_KEXINIT {
+        t.on_kexinit(payload, seq)?
+    } else if kind == MSG_KEX_INIT && t.server && t.phase == .AwaitInit {
+        t.on_kex_init(mut body)?
+    } else if kind == MSG_KEX_REPLY && !t.server && t.phase == .AwaitReply {
+        t.on_kex_reply(mut body)?
+    } else if kind == MSG_NEWKEYS && t.phase == .AwaitNewKeys {
+        if body.len() != 0 { fail TransportErr.BadPacket }
+        t.on_newkeys()?
+    } else if first {
+        fail TransportErr.Protocol
+    } else if kind == MSG_IGNORE || kind == MSG_DEBUG || kind == MSG_UNIMPLEMENTED {
+        return
+    } else if t.phase == .AwaitInit || t.phase == .AwaitReply || t.phase == .AwaitNewKeys {
+        // Once the peer has sent KEXINIT it may send nothing else until NEWKEYS.
+        fail TransportErr.Protocol
+    } else if kind == MSG_EXT_INFO {
+        let count = body.get_u32()?
+        if count >= EXT_INFO_MAX { fail TransportErr.Protocol }
+        for _ in 0..count.to_u64() {
+            body.skip_string()?
+            body.skip_string()?
+        }
+        if body.len() != 0 { fail TransportErr.BadPacket }
+    } else if kind == MSG_SERVICE_REQUEST || kind == MSG_SERVICE_ACCEPT || kind >= 50u8 {
+        if t.messages.len() >= QUEUE_MAX { fail TransportErr.TooMuchQueued }
+        t.messages.push(payload.to_vec())
+    } else {
+        let b = bssh.SshBuf.new()
+        b.put_u8(MSG_UNIMPLEMENTED)?
+        b.put_u32(seq)?
+        t.write(b.ptr())?
+    }
+}
+
+/// Reads the identification string, skipping a server's preamble lines.
+priv fn Transport.read_version(mut t: Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    while !t.have_version {
+        let newline: [u8; 1] = ['\n']
+        let end: Option<u64> = try t.input.find(0, newline)
+        let .Some(end) = end else {
+            if t.input.len() > LINE_MAX { fail TransportErr.BadVersion }
+            return
+        }
+        if end > LINE_MAX { fail TransportErr.BadVersion }
+        let line: Vec<u8> = t.input.ptr()[0..end].to_vec()
+        t.input.consume(end + 1)?
+        if line.len() > 0 && line[line.len() - 1] == '\r' { line.truncate(line.len() - 1) }
+        for c in line {
+            if c == 0u8 || c == '\r' { fail TransportErr.BadVersion }
+        }
+        let is_ssh = line.len() >= 4 && line[0..4].to_vec() == std.bytes.of_str("SSH-")
+        if !is_ssh {
+            // Only a server may send other lines first.
+            t.pre_lines += 1
+            if t.server || t.pre_lines > PRE_BANNER_LINES { fail TransportErr.BadVersion }
+            continue
+        }
+        let v2 = line.len() >= 8 && line[0..8].to_vec() == std.bytes.of_str("SSH-2.0-")
+        let v199 = !t.server && line.len() >= 9 && line[0..9].to_vec() == std.bytes.of_str("SSH-1.99-")
+        if !v2 && !v199 { fail TransportErr.BadVersion }
+        t.peer_version = line
+        t.have_version = true
+        t.send_kexinit()?
+    }
+}
+
+priv fn Transport.process(mut t: Transport, data: [u8]) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    t.input.put(data)?
+    t.read_version()?
+    if !t.have_version { return }
+    loop {
+        let before = t.input.len()
+        let .Some(payload) = open(mut t.recv_keys, mut t.input)? else { break }
+        let seq = t.recv_seq
+        let wrapped = seq == 0xffff_ffffu32
+        if wrapped && t.completed == 0 { fail TransportErr.Protocol }
+        t.recv_seq = if wrapped { 0u32 } else { seq + 1u32 }
+        t.received += before - t.input.len()
+        t.on_packet(payload, seq)?
+        if t.completed > 0 && !t.sent_init && t.received >= t.rekey_bytes { t.send_kexinit()? }
+    }
+}
+
+/// Takes bytes from the peer. After any failure the connection is over: every
+/// later call fails, and the caller should close it.
+pub fn Transport.feed(mut t: Transport, data: [u8]) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    if t.dead { fail TransportErr.NotReady }
+    // Stays set if anything below fails.
+    t.dead = true
+    t.process(data)?
+    t.dead = false
+}

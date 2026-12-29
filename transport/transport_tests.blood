@@ -1,0 +1,291 @@
+namespace sshtransport
+
+priv fn pair(t: sshkey.KeyType) -> (Transport, Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let host = sshkey.Key.generate(t)?
+    let blob = host.to_blob()?
+    let keys: Vec<sshkey.Key> = []
+    keys.push(host)
+    (Transport.client(blob)?, Transport.server(move keys)?)
+}
+
+/// Passes bytes both ways until neither side has anything more to say.
+priv fn pump(mut c: Transport, mut s: Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    loop {
+        let up = c.take_output()
+        let down = s.take_output()
+        if up.len() == 0 && down.len() == 0 { break }
+        if up.len() > 0 { s.feed(up)? }
+        if down.len() > 0 { c.feed(down)? }
+    }
+}
+
+priv fn msg(text: str) -> Vec<u8> {
+    let out: Vec<u8> = [50u8]
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out
+}
+
+priv fn expect(mut t: Transport, text: str) {
+    assert t.next_message() == .Some(msg(text))
+}
+
+priv fn refused(mut t: Transport, data: [u8]) -> bool needs { sshkey.Ossl } {
+    let r: Option<()> = try t.feed(data)
+    r.is_none()
+}
+
+priv fn handshake(t: sshkey.KeyType, kex: KexAlg) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let (c, s) = pair(t)?
+    defer c.close()
+    defer s.close()
+    c.set_kex_algorithms([kex])?
+    pump(mut c, mut s)?
+    assert c.is_ready() && s.is_ready()
+    assert c.kex_algorithm() == kex && s.kex_algorithm() == kex
+    assert c.session_id() == s.session_id() && c.session_id().len() == 32
+    for i in 0..5u64 {
+        c.send(msg("up $i"))?
+        s.send(msg("down $i"))?
+    }
+    pump(mut c, mut s)?
+    for i in 0..5u64 {
+        expect(mut s, "up $i")
+        expect(mut c, "down $i")
+    }
+}
+
+test "handshake with every key exchange and host key type" {
+    provide { sshkey.Ossl } {
+        for t in [sshkey.KeyType.Mldsa87P384, sshkey.KeyType.Mldsa44Ed25519] {
+            for kex in [KexAlg.Mlkem768X25519, KexAlg.Mlkem768Nistp256] {
+                handshake(t, kex)?
+            }
+        }
+    }
+}
+
+test "keys are replaced on request, with messages held back and delivered in order" {
+    provide { sshkey.Ossl } {
+        let (c, s) = pair(.Mldsa44Ed25519)?
+        pump(mut c, mut s)?
+        let id = c.session_id()
+        for initiator in 0..2u64 {
+            if initiator == 0 { c.start_rekey()? } else { s.start_rekey()? }
+            c.send(msg("during"))?
+            c.send(msg("rekey"))?
+            pump(mut c, mut s)?
+            expect(mut s, "during")
+            expect(mut s, "rekey")
+            s.send(msg("after"))?
+            pump(mut c, mut s)?
+            expect(mut c, "after")
+        }
+        assert c.kex_count() == 3 && s.kex_count() == 3
+        assert c.session_id() == id && s.session_id() == id
+    }
+}
+
+test "an oversized message is refused at once, even while keys are being replaced" {
+    provide { sshkey.Ossl } {
+        let (c, s) = pair(.Mldsa44Ed25519)?
+        pump(mut c, mut s)?
+        let big = zeros(PACKET_MAX_SIZE)
+        big[0] = 50u8
+        for _ in 0..2 {
+            let r: Option<()> = try c.send(big)
+            assert r.is_none()
+            c.start_rekey()?
+        }
+        c.send(msg("still works"))?
+        pump(mut c, mut s)?
+        expect(mut s, "still works")
+    }
+}
+
+test "keys are replaced once enough data has passed" {
+    provide { sshkey.Ossl } {
+        let (c, s) = pair(.Mldsa44Ed25519)?
+        c.set_rekey_bytes(2000)
+        pump(mut c, mut s)?
+        for i in 0..100u64 {
+            c.send(msg("some payload to count $i"))?
+            pump(mut c, mut s)?
+        }
+        for i in 0..100u64 { expect(mut s, "some payload to count $i") }
+        assert c.kex_count() > 1 && c.kex_count() == s.kex_count()
+    }
+}
+
+test "arrives whole when fed one byte at a time" {
+    provide { sshkey.Ossl } {
+        let (c, s) = pair(.Mldsa44Ed25519)?
+        loop {
+            let up = c.take_output()
+            let down = s.take_output()
+            if up.len() == 0 && down.len() == 0 { break }
+            for i in 0..up.len() { s.feed(up[i..i + 1])? }
+            for i in 0..down.len() { c.feed(down[i..i + 1])? }
+        }
+        assert c.is_ready() && s.is_ready()
+    }
+}
+
+test "a client accepts only the host key it was given" {
+    provide { sshkey.Ossl } {
+        let (_, s) = pair(.Mldsa44Ed25519)?
+        let other = sshkey.Key.generate(.Mldsa44Ed25519)?
+        let c = Transport.client(other.to_blob()?)?
+        let r: Option<()> = try pump(mut c, mut s)
+        assert r.is_none() && !c.is_ready()
+    }
+}
+
+test "a changed byte in any part of an encrypted packet ends the connection" {
+    provide { sshkey.Ossl } {
+        // The length, the ciphertext and the tag.
+        for at in [3u64, 9u64, 30u64] {
+            let (c, s) = pair(.Mldsa44Ed25519)?
+            pump(mut c, mut s)?
+            c.send(msg("hello"))?
+            let wire = c.take_output()
+            assert wire.len() == 36
+            wire[at] = wire[at] ^ 1u8
+            let r: Option<()> = try s.feed(wire)
+            let got_nothing = s.next_message().is_none()
+            assert r.is_none() && got_nothing && !s.is_ready()
+            assert refused(mut s, "x")
+        }
+    }
+}
+
+test "a replayed packet is refused" {
+    provide { sshkey.Ossl } {
+        let (c, s) = pair(.Mldsa44Ed25519)?
+        pump(mut c, mut s)?
+        c.send(msg("once"))?
+        let wire = c.take_output()
+        s.feed(wire)?
+        expect(mut s, "once")
+        assert refused(mut s, wire)
+    }
+}
+
+/// An unencrypted packet, as anyone on the path could inject.
+priv fn clear_packet(payload: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    let out = bssh.SshBuf.new()
+    let off = Direction.off()
+    seal(mut off, payload, mut out)?
+    out.ptr().to_vec()
+}
+
+test "nothing can be slipped into the first key exchange" {
+    provide { sshkey.Ossl } {
+        let ignore: [u8; 5] = [MSG_IGNORE, 0u8, 0u8, 0u8, 0u8]
+        // Before KEXINIT, and after it.
+        for before in [true, false] {
+            let (c, s) = pair(.Mldsa44Ed25519)?
+            let hello = c.take_output()
+            let newline: [u8; 1] = ['\n']
+            let line_end = std.bytes.find(hello, 0, hello.len(), newline) + 1
+            let version: Vec<u8> = hello[0..line_end].to_vec()
+            s.feed(version)?
+            if before {
+                let r: Option<()> = try {
+                    s.feed(clear_packet(ignore)?)?
+                    c.feed(s.take_output())?
+                    s.feed(c.take_output())?
+                }
+                assert r.is_none()
+            } else {
+                c.feed(s.take_output())?
+                s.feed(c.take_output())?
+                assert refused(mut s, clear_packet(ignore)?)
+            }
+        }
+    }
+}
+
+priv fn kexinit(kex: str, host: str, cipher: str) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    let b = bssh.SshBuf.new()
+    b.put_u8(MSG_KEXINIT)?
+    b.put(zeros(16))?
+    b.put_cstring(kex)?
+    b.put_cstring(host)?
+    b.put_cstring(cipher)?
+    b.put_cstring(cipher)?
+    b.put_cstring(MAC)?
+    b.put_cstring(MAC)?
+    b.put_cstring("none")?
+    b.put_cstring("none")?
+    b.put_cstring("")?
+    b.put_cstring("")?
+    b.put_u8(0u8)?
+    b.put_u32(0u32)?
+    clear_packet(b.ptr())?
+}
+
+priv fn server_refuses(kex: str, host: str, cipher: str) -> bool needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let (_, s) = pair(.Mldsa87P384)?
+    s.feed("SSH-2.0-test\r\n")?
+    refused(mut s, kexinit(kex, host, cipher)?)
+}
+
+test "downgrades are refused" {
+    provide { sshkey.Ossl } {
+        let strict = "mlkem768x25519-sha256,kex-strict-c-v00@openssh.com"
+        let host = "ssh-mldsa87-p384"
+        assert !server_refuses(strict, host, CIPHER)?
+        assert server_refuses("curve25519-sha256,kex-strict-c-v00@openssh.com", host, CIPHER)?
+        assert server_refuses("diffie-hellman-group14-sha256,kex-strict-c-v00@openssh.com", host, CIPHER)?
+        assert server_refuses("mlkem768x25519-sha256", host, CIPHER)? // no strict ordering
+        assert server_refuses("kex-strict-c-v00@openssh.com", host, CIPHER)?
+        assert server_refuses(strict, "ssh-ed25519,rsa-sha2-512", CIPHER)?
+        assert server_refuses(strict, host, "aes128-ctr,chacha20-poly1305@openssh.com")?
+    }
+}
+
+test "bad identification strings are refused" {
+    provide { sshkey.Ossl } {
+        for line in ["SSH-1.5-old\r\n", "SSH-1.99-old\r\n", "hello\r\n"] {
+            let (_, s) = pair(.Mldsa44Ed25519)?
+            assert refused(mut s, line)
+        }
+        // A client may skip a server's preamble.
+        let (c, _) = pair(.Mldsa44Ed25519)?
+        c.feed("welcome\r\nSSH-2.0-x\r\n")?
+        assert c.peer_version() == std.bytes.of_str("SSH-2.0-x")
+    }
+}
+
+test "an absurd length is refused without waiting for the body" {
+    provide { sshkey.Ossl } {
+        let (_, s) = pair(.Mldsa44Ed25519)?
+        s.feed("SSH-2.0-test\r\n")?
+        assert refused(mut s, [0xffu8, 0xffu8, 0xffu8, 0xffu8])
+    }
+}
+
+test "arbitrary input never traps" (seed: u64) {
+    provide { sshkey.Ossl } {
+        let rng = std.rand.seeded(seed)
+        let (_, spare) = pair(.Mldsa44Ed25519)?
+        spare.close()
+        let host = sshkey.Key.generate(.Mldsa44Ed25519)?
+        let good = kexinit("mlkem768x25519-sha256,kex-strict-c-v00@openssh.com", "ssh-mldsa44-ed25519", CIPHER)?
+        for _ in 0..60 {
+            let keys: Vec<sshkey.Key> = []
+            keys.push(host.clone())
+            let s = Transport.server(move keys)?
+            s.feed("SSH-2.0-test\r\n")?
+            let data = good.clone()
+            for _ in 0..1 + rng.below(4) {
+                data[rng.below(data.len())] = rng.below(256).to_u8()
+            }
+            let _: Option<()> = try s.feed(data)
+            let noise: Vec<u8> = []
+            for _ in 0..rng.below(64) { noise.push(rng.below(4).to_u8()) }
+            let _: Option<()> = try s.feed(noise)
+            assert !s.is_ready()
+        }
+    }
+}

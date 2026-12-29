@@ -30,6 +30,7 @@ typedef struct ossl_param_st {
 } OSSL_PARAM;
 
 #define OSSL_PKEY_PARAM_ML_DSA_SEED "seed"
+#define OSSL_PKEY_PARAM_ML_KEM_SEED "seed"
 #define OSSL_SIGNATURE_PARAM_CONTEXT_STRING "context-string"
 #define OSSL_PKEY_PARAM_GROUP_NAME "group"
 #define OSSL_PKEY_PARAM_PUB_KEY "pub"
@@ -44,6 +45,7 @@ typedef struct ossl_param_st {
 void CRYPTO_free(void *ptr, const char *file, int line);
 void OPENSSL_cleanse(void *ptr, size_t len);
 int RAND_priv_bytes(unsigned char *buf, int num);
+int RAND_bytes(unsigned char *buf, int num);
 void RAND_add(const void *buf, int num, double randomness);
 
 const EVP_MD *EVP_sha256(void);
@@ -68,6 +70,15 @@ int EVP_PKEY_fromdata_init(EVP_PKEY_CTX *ctx);
 int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **ppkey, int selection, OSSL_PARAM param[]);
 int EVP_PKEY_public_check(EVP_PKEY_CTX *ctx);
 int EVP_PKEY_pairwise_check(EVP_PKEY_CTX *ctx);
+int EVP_PKEY_encapsulate_init(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
+int EVP_PKEY_encapsulate(EVP_PKEY_CTX *ctx, unsigned char *wrappedkey, size_t *wrappedkeylen,
+    unsigned char *genkey, size_t *genkeylen);
+int EVP_PKEY_decapsulate_init(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
+int EVP_PKEY_decapsulate(EVP_PKEY_CTX *ctx, unsigned char *unwrapped, size_t *unwrappedlen,
+    const unsigned char *wrapped, size_t wrappedlen);
+int EVP_PKEY_derive_init(EVP_PKEY_CTX *ctx);
+int EVP_PKEY_derive_set_peer(EVP_PKEY_CTX *ctx, EVP_PKEY *peer);
+int EVP_PKEY_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *keylen);
 void EVP_PKEY_free(EVP_PKEY *pkey);
 EVP_PKEY *EVP_PKEY_Q_keygen(OSSL_LIB_CTX *libctx, const char *propq, const char *type, ...);
 EVP_PKEY *EVP_PKEY_new_raw_private_key_ex(OSSL_LIB_CTX *libctx, const char *keytype,

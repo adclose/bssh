@@ -1,0 +1,131 @@
+// Translated to Blood from OpenSSH's packet.c (openssh-portable ff2488f5). Unofficial.
+// The original notices are in NOTICES.
+//
+// The binary packet protocol, with `aes256-gcm@openssh.com` (RFC 5647) as the only cipher.
+
+namespace sshtransport
+
+/// The largest `packet_length` accepted or produced.
+pub const PACKET_MAX_SIZE: u64 = 262144
+const TAG_LEN: u64 = 16
+
+@derive(Copy, Eq, Show)
+pub enum TransportErr {
+    /// The peer's identification line is missing or unacceptable.
+    BadVersion,
+    BadPacket,
+    BadMac,
+    /// A message that is not allowed at this point.
+    Protocol,
+    NoCommonAlgorithm,
+    KexFailed,
+    HostKeyRejected,
+    PeerDisconnected,
+    /// Sending before the first key exchange has finished, or after failure.
+    NotReady,
+    TooMuchQueued,
+}
+
+/// One direction's cipher state. Packets are in the clear until `on`.
+struct Direction {
+    priv on: bool,
+    priv key: Vec<u8>,
+    priv iv: Vec<u8>,
+}
+
+fn Direction.off() -> Direction { Direction { on: false, key: [], iv: [] } }
+
+fn Direction.wipe(mut d: Direction) {
+    std.mem.volatile_zero(mut d.key)
+    std.mem.volatile_zero(mut d.iv)
+}
+
+/// The IV's last eight bytes count packets (RFC 5647).
+priv fn Direction.advance(mut d: Direction) {
+    let i: u64 = 11
+    loop {
+        d.iv[i] = if d.iv[i] == 0xffu8 { 0u8 } else { d.iv[i] + 1u8 }
+        if d.iv[i] != 0u8 || i == 4 { break }
+        i -= 1
+    }
+}
+
+priv fn zeros(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0u8) }
+    v
+}
+
+priv fn crypto_ok(code: i32) fails { TransportErr } {
+    if code != 1i32 { fail TransportErr.KexFailed }
+}
+
+/// Frames `payload` (message type and body) onto `out`.
+priv fn seal(mut d: Direction, payload: [u8], mut out: bssh.SshBuf) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if payload.len == 0 || payload.len > PACKET_MAX_SIZE - 64 { fail TransportErr.BadPacket }
+    if d.on {
+        // The length is authenticated but not encrypted, so it is not padded for.
+        let block: u64 = 16
+        let pad = block - (1 + payload.len) % block
+        if pad < 4 { pad += block }
+        let length = 1 + payload.len + pad
+
+        let plain = bssh.SshBuf.new()
+        defer plain.wipe()
+        plain.put_u8(pad.to_u8())?
+        plain.put(payload)?
+        let padding = zeros(pad)
+        crypto_ok(sshkey.Ossl.padding(mut padding))?
+        plain.put(padding)?
+
+        let header = bssh.SshBuf.new()
+        header.put_u32(length.to_u32())?
+        let sealed = zeros(length)
+        let tag = zeros(TAG_LEN)
+        crypto_ok(sshkey.Ossl.gcm(1i32, d.key, d.iv, header.ptr(), plain.ptr(), mut sealed, mut tag))?
+        d.advance()
+        out.put(header.ptr())?
+        out.put(sealed)?
+        out.put(tag)?
+    } else {
+        let block: u64 = 8
+        let pad = block - (5 + payload.len) % block
+        if pad < 4 { pad += block }
+        out.put_u32((1 + payload.len + pad).to_u32())?
+        out.put_u8(pad.to_u8())?
+        out.put(payload)?
+        out.put(zeros(pad))?
+    }
+}
+
+/// Takes one packet off the front of `input`, or nothing if it is not all there.
+priv fn open(mut d: Direction, mut input: bssh.SshBuf) -> Option<Vec<u8>> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if input.len() < 4 { return .None }
+    let length = input.peek_u32(0)?.to_u64()
+    // Checked before waiting for the body, so a huge length cannot make us buffer.
+    if length < 5 || length > PACKET_MAX_SIZE { fail TransportErr.BadPacket }
+    let body = bssh.SshBuf.new()
+    defer body.wipe()
+    if d.on {
+        if length % 16 != 0 { fail TransportErr.BadPacket }
+        if input.len() < 4 + length + TAG_LEN { return .None }
+        let plain = zeros(length)
+        defer std.mem.volatile_zero(mut plain)
+        let tag: Vec<u8> = input.ptr()[4 + length..4 + length + TAG_LEN].to_vec()
+        let code = sshkey.Ossl.gcm(0i32, d.key, d.iv, input.ptr()[0..4], input.ptr()[4..4 + length], mut plain, mut tag)
+        if code == 0i32 { fail TransportErr.BadMac }
+        crypto_ok(code)?
+        d.advance()
+        body.put(plain)?
+        input.consume(4 + length + TAG_LEN)?
+    } else {
+        if (4 + length) % 8 != 0 { fail TransportErr.BadPacket }
+        if input.len() < 4 + length { return .None }
+        body.put(input.ptr()[4..4 + length])?
+        input.consume(4 + length)?
+    }
+    let pad = body.get_u8()?.to_u64()
+    if pad < 4 || pad >= body.len() { fail TransportErr.BadPacket }
+    body.consume_end(pad)?
+    .Some(body.ptr().to_vec())
+}
