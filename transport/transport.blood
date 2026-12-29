@@ -49,12 +49,37 @@ priv enum Phase {
     AwaitReply,
     /// Waiting for the peer's NEWKEYS.
     AwaitNewKeys,
+    /// Server with external host keys: waiting for the caller's signature.
+    AwaitSignature,
 }
+
+/// A host key signature the caller has to make (see `Transport.server_external`).
+pub struct SignRequest {
+    /// The public key blob to sign with.
+    host_key: Vec<u8>,
+    /// The key exchange transcript and shared secret. What is signed is its SHA-256, the
+    /// exchange hash. A signer that does not trust this end computes that itself, after checking
+    /// that the fifth string is its own public key.
+    hash_input: Vec<u8>,
+}
+
+/// A reply held back until it is signed.
+priv struct Pending {
+    host_key: Vec<u8>,
+    reply: Vec<u8>,
+    secret: Vec<u8>,
+    hash_input: Vec<u8>,
+}
+
+priv fn Pending.none() -> Pending { Pending { host_key: [], reply: [], secret: [], hash_input: [] } }
 
 /// One end of a connection. Nothing is wiped automatically: `defer t.close()`.
 pub struct Transport {
     priv server: bool,
     priv host_keys: Vec<sshkey.Key>,
+    /// The host keys here are public: the caller signs.
+    priv external: bool,
+    priv pending: Pending,
     /// Client only: the server's public key blob. Nothing else is accepted.
     priv trusted: Vec<u8>,
     priv kex_offer: Vec<KexAlg>,
@@ -94,7 +119,7 @@ pub struct Transport {
 
 priv fn make(server: bool, move host_keys: Vec<sshkey.Key>, move trusted: Vec<u8>) -> Transport needs { sshkey.Ossl } fails { bssh.SshErr } {
     let t = Transport {
-        server, host_keys, trusted, kex_offer: default_kex(), rekey_bytes: REKEY_BYTES,
+        server, host_keys, external: false, pending: Pending.none(), trusted, kex_offer: default_kex(), rekey_bytes: REKEY_BYTES,
         input: bssh.SshBuf.new(), output: bssh.SshBuf.new(), messages: [], queued: [],
         peer_version: [], have_version: false, pre_lines: 0, dead: false,
         send_keys: Direction.off(), recv_keys: Direction.off(),
@@ -117,6 +142,43 @@ pub fn Transport.server(move host_keys: Vec<sshkey.Key>) -> Transport needs { ss
     }
     let none: Vec<u8> = []
     make(true, move host_keys, move none)?
+}
+
+/// A server that does not hold its private host keys. When `signature_request` returns
+/// something, sign it elsewhere, pass the result to `sign_reply` and call `feed` again.
+pub fn Transport.server_external(move host_keys: Vec<sshkey.Key>) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if host_keys.len() == 0 { fail TransportErr.HostKeyRejected }
+    for k in host_keys {
+        if k.has_private() || k.is_cert() { fail TransportErr.HostKeyRejected }
+    }
+    let none: Vec<u8> = []
+    let t = make(true, move host_keys, move none)?
+    t.external = true
+    t
+}
+
+/// The signature now waited for, if any.
+pub fn Transport.signature_request(t: Transport) -> Option<SignRequest> {
+    if t.dead || t.phase != .AwaitSignature { return .None }
+    .Some(SignRequest { host_key: t.pending.host_key.clone(), hash_input: t.pending.hash_input.clone() })
+}
+
+/// Finishes the key exchange with the signature asked for. Call `feed` afterwards, with no
+/// bytes if there are none, to read what arrived meanwhile.
+pub fn Transport.sign_reply(mut t: Transport, signature: [u8]) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    if t.dead || t.phase != .AwaitSignature { fail TransportErr.NotReady }
+    // Stays set if anything below fails.
+    t.dead = true
+    let p = std.mem.replace(mut t.pending, Pending.none())
+    defer {
+        std.mem.volatile_zero(mut p.secret)
+        std.mem.volatile_zero(mut p.hash_input)
+    }
+    // A wrong signature is caught here and not by the client.
+    let hash = sha256(p.hash_input.view_of())?
+    sshkey.Key.from_blob(p.host_key)?.verify(signature, hash)?
+    t.reply_kex(p.host_key, p.reply, p.secret, hash, signature)?
+    t.dead = false
 }
 
 /// A client that accepts exactly the server key in `trusted` (a public key blob).
@@ -144,6 +206,8 @@ pub fn Transport.close(mut t: Transport) {
     t.recv_keys.wipe()
     t.next_recv_keys.wipe()
     t.ephemeral.wipe()
+    std.mem.volatile_zero(mut t.pending.secret)
+    std.mem.volatile_zero(mut t.pending.hash_input)
     for k in mut t.host_keys { k.wipe() }
     t.input.wipe()
     t.output.wipe()
@@ -430,9 +494,19 @@ priv fn Transport.on_kex_init(mut t: Transport, mut body: bssh.SshBuf) needs { s
     let host_key = t.host_keys[index].to_blob()?
     let (reply, secret) = kex_encapsulate(t.alg, client_public)?
     defer std.mem.volatile_zero(mut secret)
+    if t.external {
+        let input = hash_input(t.transcript(host_key, client_public, reply), secret)?
+        t.pending = Pending { host_key, reply, secret: secret.clone(), hash_input: input }
+        t.phase = .AwaitSignature
+        return
+    }
     let hash = exchange_hash(t.transcript(host_key, client_public, reply), secret)?
     let signature = t.host_keys[index].sign(hash)?
+    t.reply_kex(host_key, reply, secret, hash, signature)?
+}
 
+/// Sends the signed reply and switches to the new keys.
+priv fn Transport.reply_kex(mut t: Transport, host_key: [u8], reply: [u8], secret: [u8], hash: [u8], signature: [u8]) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
     let b = bssh.SshBuf.new()
     b.put_u8(MSG_KEX_REPLY)?
     b.put_string(host_key)?
@@ -565,6 +639,11 @@ priv fn Transport.process(mut t: Transport, data: [u8]) needs { sshkey.Ossl } fa
     t.read_version()?
     if !t.have_version { return }
     loop {
+        // Nothing more is read until the reply is signed.
+        if t.phase == .AwaitSignature {
+            if t.input.len() > 2 * PACKET_MAX_SIZE { fail TransportErr.TooMuchQueued }
+            break
+        }
         let before = t.input.len()
         let .Some(payload) = open(mut t.recv_keys, mut t.input)? else { break }
         let seq = t.recv_seq

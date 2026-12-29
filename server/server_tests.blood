@@ -13,6 +13,7 @@ layer OneUser(key: Vec<u8>, chain: bool): Auth {
     fn password(user: [u8], password: [u8]) -> bool {
         user == std.bytes.of_str("u") && password == std.bytes.of_str(PASSWORD)
     }
+    fn accept(_user: [u8], _key: [u8], _signature: [u8], _signed: [u8]) -> bool { true }
     fn session(_user: [u8]) -> sshsftp.Options { sshsftp.Options { home: "/", user: "u" } }
     fn record(_user: [u8], _method: str, _outcome: Outcome) {}
 }
@@ -401,6 +402,62 @@ test "arbitrary messages never trap" (seed: u64) {
                 }
                 p.s.close()
             }
+        }
+    }
+}
+
+/// Signs what the server asks for, as a separate signer would.
+priv fn sign_pending(mut p: Peer, host: sshkey.Key) -> bool needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, sshkey.KeyErr, bssh.SshErr } {
+    let .Some(wanted) = p.s.signature_request() else { return false }
+    assert wanted.host_key == host.to_blob()?
+    let input = bssh.SshBuf.from(wanted.hash_input.view_of())?
+    for _ in 0..4 { input.skip_string()? }
+    assert input.get_string()? == wanted.host_key
+    let hash: Vec<u8> = Vec.filled<u8>(32, 0u8)
+    assert sshkey.Ossl.digest(256i32, wanted.hash_input.view_of(), mut hash) == 1i32
+    p.s.sign_reply(host.sign(hash.view_of())?)?
+    p.s.feed([])?
+    pump(mut p)
+    true
+}
+
+priv fn connect_external(host: sshkey.Key) -> Peer needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, sshtransport.TransportErr, bssh.SshErr, sshkey.KeyErr } {
+    let public = sshkey.Key.from_blob(host.to_blob()?)?
+    let keys: Vec<sshkey.Key> = []
+    keys.push(public)
+    let p = Peer { t: sshtransport.Transport.client(host.to_blob()?)?, s: Connection.new_external(move keys)?, got: [], failed: false }
+    pump(mut p)
+    p
+}
+
+test "a server without its private key waits for a signature, at first and at rekey" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        let host = host_key()?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            let p = connect_external(host)?
+            assert p.s.kex_count() == 0
+            assert sign_pending(mut p, host)?
+            assert !sign_pending(mut p, host)?
+            userauth_service(mut p)?
+            publickey(mut p, "u", user, p.t.session_id())?
+            let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+            p.s.rekey()?
+            pump(mut p)
+            assert sign_pending(mut p, host)?
+            assert p.s.kex_count() == 2 && !p.failed
+        }
+    }
+}
+
+test "a signature that does not verify ends the connection" {
+    provide { sshkey.Ossl } {
+        let host = host_key()?
+        provide { OneUser(host.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            let p = connect_external(host)?
+            let other = host_key()?
+            let r: Result<(), ConnErr> = try p.s.sign_reply(other.sign(zeros32().view_of())?.view_of())
+            assert r.is_err() && p.s.signature_request().is_none()
         }
     }
 }

@@ -56,3 +56,6 @@ and OpenSSH's `sftp` works against it over SSH, including rekeying started by ei
 `auth2*`, `channels.c` and `serverloop.c`, only login, one session channel and the `sftp` subsystem
 were translated. Remaining outside the five stages: a network listener, storage backends and a
 Linux run.
+
+0.6.0 adds what a privilege-separated server needs, after OpenSSH's `monitor.c`: a host key held
+outside the connection, and `Auth.accept`. `Auth` implementations must add `accept`, returning true.

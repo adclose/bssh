@@ -83,14 +83,42 @@ priv fn empty_sftp() -> sshsftp.Server {
     sshsftp.Server.new(sshsftp.Options { home: "/", user: "" })
 }
 
+priv fn Connection.wrap(move transport: sshtransport.Transport) -> Connection {
+    Connection {
+        transport, auth: AuthState.new(), userauth: false, channel: Channel.none(),
+        sftp: empty_sftp(), pending: bssh.SshBuf.new(), no_more_sessions: false, dead: false,
+    }
+}
+
+/// A server that does not hold its private host keys: see `signature_request`.
+pub fn Connection.new_external(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+    let made: Option<sshtransport.Transport> = try sshtransport.Transport.server_external(move host_keys)
+    match move made {
+        .Some(transport) => Connection.wrap(move transport),
+        .None => fail ConnErr.Transport,
+    }
+}
+
+/// The host key signature now waited for, if any. Only after `new_external`.
+pub fn Connection.signature_request(c: Connection) -> Option<sshtransport.SignRequest> {
+    c.transport.signature_request()
+}
+
+/// Gives the signature asked for. Then call `feed`, with no bytes if there are none.
+pub fn Connection.sign_reply(mut c: Connection, signature: [u8]) needs { sshkey.Ossl } fails { ConnErr } {
+    if c.dead { fail ConnErr.Closed }
+    let done: Option<()> = try c.transport.sign_reply(signature)
+    if done.is_none() {
+        c.dead = true
+        fail ConnErr.Transport
+    }
+}
+
 /// A server with one or more plain private host keys.
 pub fn Connection.new(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
     let made: Option<sshtransport.Transport> = try sshtransport.Transport.server(move host_keys)
     match move made {
-        .Some(transport) => Connection {
-            transport, auth: AuthState.new(), userauth: false, channel: Channel.none(),
-            sftp: empty_sftp(), pending: bssh.SshBuf.new(), no_more_sessions: false, dead: false,
-        },
+        .Some(transport) => Connection.wrap(move transport),
         .None => fail ConnErr.Transport,
     }
 }

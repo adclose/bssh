@@ -136,7 +136,8 @@ struct Transcript {
     server_public: Vec<u8>,
 }
 
-priv fn exchange_hash(t: Transcript, secret: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+/// What the exchange hash is taken over: the transcript, then the shared secret.
+priv fn hash_input(t: Transcript, secret: [u8]) -> Vec<u8> fails { bssh.SshErr } {
     let b = bssh.SshBuf.new()
     defer b.wipe()
     b.put_string(t.client_version)?
@@ -147,7 +148,13 @@ priv fn exchange_hash(t: Transcript, secret: [u8]) -> Vec<u8> needs { sshkey.Oss
     b.put_string(t.client_public)?
     b.put_string(t.server_public)?
     b.put(secret)?
-    sha256(b.ptr())?
+    b.ptr().to_vec()
+}
+
+priv fn exchange_hash(t: Transcript, secret: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    let input = hash_input(t, secret)?
+    defer std.mem.volatile_zero(mut input)
+    sha256(input.view_of())?
 }
 
 /// `derive_key` for outputs of at most one SHA-256 block, which is all

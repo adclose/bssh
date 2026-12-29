@@ -32,10 +32,10 @@ blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path transport 
 # SFTP server: no C code (brings bssh with it)
 blood pkg add https://github.com/adclose/bssh.git --tag v0.4.0 --path sftp --name sshsftp
 # the whole server: add in this order, which approves the C code at each level
-blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path keys --name sshkey --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path transport --name sshtransport --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path server --name sshserver --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.5.0 --path sftp --name sshsftp
+blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path server --name sshserver --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path sftp --name sshsftp
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.
@@ -120,6 +120,10 @@ provide { sshkey.Ossl, MyAuth, MyStorage } {
 }
 ```
 
+- **Keeping the host key elsewhere:** build the connection with `Connection.new_external` from
+  public keys. When `signature_request` returns something, have it signed, call `sign_reply`, then
+  `feed`. The request carries the whole exchange transcript, so a signer need not trust the caller's
+  hash. `Auth.accept` gets each login signature and what it covers, so another process can decide.
 - `Auth` (`server/auth.blood`) is a service you provide: which methods a user needs, whether a key
   or password is right, what their SFTP session may do, and an audit record of every attempt.
 - Public key (the two post-quantum types) and password, alone or chained. Six failures end the
