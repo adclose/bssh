@@ -215,6 +215,8 @@ priv fn Connection.on_message(mut c: Connection, payload: [u8]) needs { sshkey.O
         } else if kind == MSG_USERAUTH_REQUEST {
             // Ignored once logged in.
             if !c.auth.done { c.on_userauth(mut body)? }
+        } else if kind == MSG_USERAUTH_INFO_RESPONSE && !c.auth.done {
+            c.on_info_response(mut body)?
         } else if !c.auth.done {
             fail ConnErr.Protocol
         } else {
@@ -254,6 +256,8 @@ priv fn Connection.on_userauth(mut c: Connection, mut body: bssh.SshBuf) needs {
         fail ConnErr.Protocol
     }
     c.auth.attempts += 1
+    // A new request abandons a prompt that was not answered.
+    c.auth.asked = false
 
     let succeeded: Option<Method> = .None
     let name = "none"
@@ -279,8 +283,30 @@ priv fn Connection.on_userauth(mut c: Connection, mut body: bssh.SshBuf) needs {
     } else if method == std.bytes.of_str("password") {
         name = "password"
         if c.auth.wants(.Password) && check_password(user, mut body)? { succeeded = .Some(.Password) }
+    } else if method == std.bytes.of_str("keyboard-interactive") {
+        name = "keyboard-interactive"
+        if c.auth.wants(.KeyboardInteractive) {
+            let reply = bssh.SshBuf.new()
+            send_prompt(user, mut body, mut reply)?
+            c.send(reply)?
+            c.auth.asked = true
+            return
+        }
     }
+    c.decide(user, name, succeeded)?
+}
 
+priv fn Connection.on_info_response(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
+    if !c.auth.asked { fail ConnErr.Protocol }
+    c.auth.asked = false
+    let user = c.auth.user.clone()
+    let succeeded: Option<Method> = .None
+    if check_response(user, mut body)? { succeeded = .Some(.KeyboardInteractive) }
+    c.decide(user, "keyboard-interactive", succeeded)?
+}
+
+/// `userauth_finish`: records the outcome of one attempt and tells the client.
+priv fn Connection.decide(mut c: Connection, user: [u8], name: str, succeeded: Option<Method>) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
     let partial = false
     if succeeded is .Some(m) {
         if c.auth.advance(m) {

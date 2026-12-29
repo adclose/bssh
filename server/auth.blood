@@ -1,7 +1,8 @@
 // Translated to Blood from OpenSSH's auth2.c, auth2-pubkey.c, auth2-passwd.c and auth2-none.c
 // (openssh-portable ff2488f5). Unofficial. The original notices are in NOTICES.
 //
-// User authentication (RFC 4252): public key and password, and chains of them.
+// User authentication (RFC 4252): public key, password and keyboard-interactive (RFC 4256), and
+// chains of them. Keyboard-interactive asks one hidden question, for a one-time code.
 
 namespace sshserver
 
@@ -9,15 +10,19 @@ const MSG_USERAUTH_REQUEST: u8 = 50
 const MSG_USERAUTH_FAILURE: u8 = 51
 const MSG_USERAUTH_SUCCESS: u8 = 52
 const MSG_USERAUTH_PK_OK: u8 = 60
+/// The same number as PK_OK: which it is depends on the method asked for.
+const MSG_USERAUTH_INFO_REQUEST: u8 = 60
+const MSG_USERAUTH_INFO_RESPONSE: u8 = 61
 
 const USER_MAX: u64 = 256
 const PASSWORD_MAX: u64 = 1024
+const PROMPT_MAX: u64 = 256
 /// Failed attempts before the connection is dropped (`MaxAuthTries`).
 pub const MAX_FAILURES: u64 = 6
 const MAX_ATTEMPTS: u64 = 1024
 
 @derive(Copy, Eq, Show)
-pub enum Method { PublicKey, Password }
+pub enum Method { PublicKey, Password, KeyboardInteractive }
 
 @derive(Copy, Eq, Show)
 pub enum Outcome { Accepted, Partial, Refused }
@@ -35,6 +40,11 @@ pub service Auth {
     /// not by the layer.
     fn public_key(user: [u8], key: [u8]) -> bool;
     fn password(user: [u8], password: [u8]) -> bool;
+    /// What to ask for keyboard-interactive, such as `Verification code: `. The answer is not
+    /// echoed. Ask the same of a user who does not exist.
+    fn prompt(user: [u8]) -> str;
+    /// Whether this answers the prompt.
+    fn respond(user: [u8], answer: [u8]) -> bool;
     /// The final word on a public key login, called once the signature has been checked here.
     /// A layer that only forwards to a process that decides for itself needs the signature and
     /// what was signed; any other returns true.
@@ -55,17 +65,19 @@ struct AuthState {
     priv remaining: Vec<Vec<Method>>,
     priv used_keys: Vec<Vec<u8>>,
     priv done: bool,
+    /// A prompt has been sent and its answer is awaited.
+    priv asked: bool,
 }
 
 fn AuthState.new() -> AuthState {
     AuthState {
         started: false, user: [], attempts: 0, failures: 0, keys_confirmed: 0, remaining: [],
-        used_keys: [], done: false,
+        used_keys: [], done: false, asked: false,
     }
 }
 
 priv fn method_name(m: Method) -> str {
-    match m { .PublicKey => "publickey", .Password => "password" }
+    match m { .PublicKey => "publickey", .Password => "password", .KeyboardInteractive => "keyboard-interactive" }
 }
 
 /// Whether some list asks for `m` next.
@@ -79,7 +91,7 @@ fn AuthState.wants(a: AuthState, m: Method) -> bool {
 /// The method names to offer next.
 fn AuthState.next_methods(a: AuthState) -> str {
     let out = ""
-    for m in [Method.PublicKey, Method.Password] {
+    for m in [Method.PublicKey, Method.Password, Method.KeyboardInteractive] {
         if a.wants(m) {
             if out.len() > 0 { out.push(",") }
             out.push(method_name(m))
@@ -155,4 +167,30 @@ fn check_password(user: [u8], mut body: bssh.SshBuf) -> bool needs { Auth } fail
     if change || password.len() > PASSWORD_MAX { return false }
     if body.len() != 0 { fail bssh.SshErr.InvalidFormat }
     Auth.password(user, password)
+}
+
+/// The one question of `keyboard-interactive`. The request's language and submethods are ignored.
+fn send_prompt(user: [u8], mut body: bssh.SshBuf, mut reply: bssh.SshBuf) needs { Auth } fails { bssh.SshErr } {
+    body.skip_string()?
+    body.skip_string()?
+    if body.len() != 0 { fail bssh.SshErr.InvalidFormat }
+    let prompt = Auth.prompt(user)
+    if prompt.len() == 0 || prompt.len() > PROMPT_MAX { fail bssh.SshErr.InvalidFormat }
+    reply.put_u8(MSG_USERAUTH_INFO_REQUEST)?
+    // No name, instruction or language; one prompt, not echoed.
+    reply.put_cstring("")?
+    reply.put_cstring("")?
+    reply.put_cstring("")?
+    reply.put_u32(1u32)?
+    reply.put_cstring(prompt)?
+    reply.put_u8(0u8)?
+}
+
+fn check_response(user: [u8], mut body: bssh.SshBuf) -> bool needs { Auth } fails { bssh.SshErr } {
+    if body.get_u32()? != 1u32 { return false }
+    let answer = body.get_string()?
+    defer std.mem.volatile_zero(mut answer)
+    if answer.len() > PASSWORD_MAX { return false }
+    if body.len() != 0 { fail bssh.SshErr.InvalidFormat }
+    Auth.respond(user, answer)
 }

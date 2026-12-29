@@ -3,6 +3,93 @@ namespace sshserver
 const PASSWORD: str = "correct horse battery"
 
 /// One user, `u`, with one key and one password.
+const CODE: str = "246810"
+
+/// The same user, whose chain ends in a code instead of a password.
+layer CodeUser(key: Vec<u8>): Auth {
+    fn methods(_user: [u8]) -> Vec<Vec<Method>> { [[.PublicKey, .KeyboardInteractive]] }
+    fn public_key(user: [u8], blob: [u8]) -> bool {
+        user == std.bytes.of_str("u") && blob == key.view_of()
+    }
+    fn password(_user: [u8], _password: [u8]) -> bool { false }
+    fn prompt(_user: [u8]) -> str { "Code: " }
+    fn respond(user: [u8], answer: [u8]) -> bool {
+        user == std.bytes.of_str("u") && answer == std.bytes.of_str(CODE)
+    }
+    fn accept(_user: [u8], _key: [u8], _signature: [u8], _signed: [u8]) -> bool { true }
+    fn session(_user: [u8]) -> sshsftp.Options { sshsftp.Options { home: "/", user: "u" } }
+    fn record(_user: [u8], _method: str, _outcome: Outcome) {}
+}
+
+priv fn ask_for_prompt(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+    let m = auth_request("u", "keyboard-interactive")?
+    m.put_cstring("")?
+    m.put_cstring("")?
+    send(mut p, m)?
+}
+
+priv fn answer(mut p: Peer, word: str) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+    let m = message(MSG_USERAUTH_INFO_RESPONSE)?
+    m.put_u32(1u32)?
+    m.put_cstring(word)?
+    send(mut p, m)?
+}
+
+test "a key, then a code asked for by keyboard-interactive" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        provide { CodeUser(user.to_blob()?), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            userauth_service(mut p)?
+            // Not offered until the key has been shown.
+            ask_for_prompt(mut p)?
+            let (methods, _) = failure(mut p)?
+            assert methods == std.bytes.of_str("publickey")
+            publickey(mut p, "u", user, p.t.session_id())?
+            let (next, partial) = failure(mut p)?
+            assert next == std.bytes.of_str("keyboard-interactive") && partial == 1u8
+            ask_for_prompt(mut p)?
+            let asked = expect(mut p, MSG_USERAUTH_INFO_REQUEST)?
+            for _ in 0..3 { let _ = asked.get_string()? }
+            assert asked.get_u32()? == 1u32
+            assert asked.get_string()? == std.bytes.of_str("Code: ") && asked.get_u8()? == 0u8
+            answer(mut p, "000000")?
+            let _ = failure(mut p)?
+            assert p.s.user().is_none() && !p.failed
+            ask_for_prompt(mut p)?
+            let _ = expect(mut p, MSG_USERAUTH_INFO_REQUEST)?
+            answer(mut p, CODE)?
+            let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+        }
+    }
+}
+
+test "an answer nobody asked for ends the connection" {
+    provide { sshkey.Ossl } {
+        let user = host_key()?
+        provide { CodeUser(user.to_blob()?), sshsftp.MemoryStorage(0u32) } {
+            let p = connect(host_key()?)?
+            userauth_service(mut p)?
+            publickey(mut p, "u", user, p.t.session_id())?
+            let _ = failure(mut p)?
+            answer(mut p, CODE)?
+            assert p.failed && p.s.user().is_none()
+
+            // Another request abandons the prompt.
+            let q = connect(host_key()?)?
+            userauth_service(mut q)?
+            publickey(mut q, "u", user, q.t.session_id())?
+            let _ = failure(mut q)?
+            ask_for_prompt(mut q)?
+            let _ = expect(mut q, MSG_USERAUTH_INFO_REQUEST)?
+            send(mut q, auth_request("u", "none")?)?
+            let _ = failure(mut q)?
+            answer(mut q, CODE)?
+            assert q.failed && q.s.user().is_none()
+        }
+    }
+}
+
 layer OneUser(key: Vec<u8>, chain: bool): Auth {
     fn methods(_user: [u8]) -> Vec<Vec<Method>> {
         if chain { [[.PublicKey, .Password]] } else { [[.PublicKey], [.Password]] }
@@ -13,6 +100,8 @@ layer OneUser(key: Vec<u8>, chain: bool): Auth {
     fn password(user: [u8], password: [u8]) -> bool {
         user == std.bytes.of_str("u") && password == std.bytes.of_str(PASSWORD)
     }
+    fn prompt(_user: [u8]) -> str { "Code: " }
+    fn respond(_user: [u8], _answer: [u8]) -> bool { false }
     fn accept(_user: [u8], _key: [u8], _signature: [u8], _signed: [u8]) -> bool { true }
     fn session(_user: [u8]) -> sshsftp.Options { sshsftp.Options { home: "/", user: "u" } }
     fn record(_user: [u8], _method: str, _outcome: Outcome) {}
@@ -380,7 +469,7 @@ test "arbitrary messages never trap" (seed: u64) {
         let host = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
             let rng = std.rand.seeded(seed)
-            let kinds: [u8; 12] = [80u8, 90u8, 93u8, 94u8, 95u8, 96u8, 97u8, 98u8, 50u8, 5u8, 100u8, 200u8]
+            let kinds: [u8; 13] = [80u8, 90u8, 93u8, 94u8, 95u8, 96u8, 97u8, 98u8, 50u8, 61u8, 5u8, 100u8, 200u8]
             let words: [str; 5] = ["session", "sftp", "subsystem", "password", "ssh-connection"]
             for _ in 0..6 {
                 let p = connect(host)?
@@ -389,7 +478,7 @@ test "arbitrary messages never trap" (seed: u64) {
                 assert request(mut p, "subsystem", "sftp")?
                 for _ in 0..25 {
                     if p.failed { break }
-                    let m = message(kinds[rng.below(12)])?
+                    let m = message(kinds[rng.below(13)])?
                     if rng.below(4) != 0 { m.put_u32(0u32)? }
                     for _ in 0..rng.below(4) {
                         let pick = rng.below(3)

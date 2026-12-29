@@ -32,10 +32,10 @@ blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path transport 
 # SFTP server: no C code (brings bssh with it)
 blood pkg add https://github.com/adclose/bssh.git --tag v0.4.0 --path sftp --name sshsftp
 # the whole server: add in this order, which approves the C code at each level
-blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path keys --name sshkey --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path transport --name sshtransport --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path server --name sshserver --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path sftp --name sshsftp
+blood pkg add https://github.com/adclose/bssh.git --tag v0.8.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.8.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.8.0 --path server --name sshserver --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.8.0 --path sftp --name sshsftp
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.
@@ -126,8 +126,9 @@ provide { sshkey.Ossl, MyAuth, MyStorage } {
   hash. `Auth.accept` gets each login signature and what it covers, so another process can decide.
 - `Auth` (`server/auth.blood`) is a service you provide: which methods a user needs, whether a key
   or password is right, what their SFTP session may do, and an audit record of every attempt.
-- Public key (the two post-quantum types) and password, alone or chained. Six failures end the
-  connection. No certificates, keyboard-interactive or `authorized_keys` option enforcement.
+- Public key (the two post-quantum types), password and keyboard-interactive (one hidden question,
+  for a one-time code), alone or chained. Six failures end the connection. No certificates or
+  `authorized_keys` option enforcement.
 - One session channel, and only the `sftp` subsystem: no shell, commands or forwarding.
 - Stricter than OpenSSH: a message out of place or a peer that overruns its window is disconnected.
 - **There is no clock and no network here.** The caller must accept connections, limit how many
