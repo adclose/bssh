@@ -329,6 +329,35 @@ int bssh_mlkem_encaps(const unsigned char *pk, size_t pklen, unsigned char *ct, 
     return r;
 }
 
+#define HYBRID_PK (MLKEM_PK + 32)
+#define HYBRID_CT (MLKEM_CT + 32)
+
+/*
+ * The server's side of mlkem768x25519 as one operation: the public value,
+ * reply and secret are each ML-KEM's followed by X25519's, which is OpenSSL's
+ * X25519MLKEM768. As one, the FIPS provider allows it; X25519 on its own it
+ * does not. Returns 0 if the peer's value is not acceptable.
+ */
+int bssh_mlkem768x25519_encaps(const unsigned char *pk, size_t pklen, unsigned char *ct,
+    size_t ctlen, unsigned char *ss, size_t sslen) {
+    EVP_PKEY *k = NULL;
+    EVP_PKEY_CTX *c = NULL;
+    size_t cn = ctlen, sn = sslen;
+    int r = -1;
+    if (pklen != HYBRID_PK || ctlen != HYBRID_CT || sslen != 64 || bssh_mix_physical() < 0)
+        return -1;
+    k = EVP_PKEY_new_raw_public_key_ex(NULL, "X25519MLKEM768", NULL, pk, pklen);
+    if (k == NULL) return 0;
+    c = EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL);
+    if (c != NULL && EVP_PKEY_encapsulate_init(c, NULL) == 1) {
+        /* A low-order X25519 value fails here. */
+        r = EVP_PKEY_encapsulate(c, ct, &cn, ss, &sn) == 1 && cn == ctlen && sn == sslen;
+    }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(k);
+    return r;
+}
+
 int bssh_mlkem_decaps(const unsigned char *seed, size_t seedlen, const unsigned char *ct,
     size_t ctlen, unsigned char *ss, size_t sslen) {
     EVP_PKEY *k = ctlen == MLKEM_CT && sslen == 32 ? mlkem_from_seed(seed, seedlen) : NULL;

@@ -32,10 +32,10 @@ blood pkg add https://github.com/adclose/bssh.git --tag v0.3.0 --path transport 
 # SFTP server: no C code (brings bssh with it)
 blood pkg add https://github.com/adclose/bssh.git --tag v0.4.0 --path sftp --name sshsftp
 # the whole server: add in this order, which approves the C code at each level
-blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path keys --name sshkey --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path transport --name sshtransport --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path server --name sshserver --allow-ffi
-blood pkg add https://github.com/adclose/bssh.git --tag v0.6.0 --path sftp --name sshsftp
+blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path server --name sshserver --allow-ffi
+blood pkg add https://github.com/adclose/bssh.git --tag v0.7.0 --path sftp --name sshsftp
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.

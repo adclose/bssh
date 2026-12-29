@@ -96,6 +96,14 @@ priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Ossl } fails { Tran
 /// The server's half: returns its reply blob and the shared secret.
 priv fn kex_encapsulate(alg: KexAlg, client: [u8]) -> (Vec<u8>, Vec<u8>) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
     if client.len != MLKEM_PK + alg.ec_point() { fail TransportErr.KexFailed }
+    // One operation for the X25519 hybrid, which a FIPS provider allows where X25519 alone it does not.
+    if alg == .Mlkem768X25519 {
+        let reply = zeros(MLKEM_CT + 32)
+        let both = zeros(64)
+        defer std.mem.volatile_zero(mut both)
+        crypto_ok(sshkey.Ossl.mlkem768x25519_encaps(client, mut reply, mut both))?
+        return (reply, combine(both[0..32], both[32..64])?)
+    }
     let reply = zeros(MLKEM_CT)
     let kem = zeros(32)
     defer std.mem.volatile_zero(mut kem)
