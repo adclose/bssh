@@ -289,3 +289,65 @@ test "arbitrary input never traps" (seed: u64) {
         }
     }
 }
+
+const CLASSICAL: sshkey.Algorithms = sshkey.Algorithms { classical: true }
+
+priv fn one(key: sshkey.Key) -> Vec<sshkey.Key> {
+    let keys: Vec<sshkey.Key> = []
+    keys.push(key.clone())
+    keys
+}
+
+test "classical host keys and key exchange are refused by default" {
+    provide { sshkey.Ossl } {
+        let old = sshkey.Key.generate_with(.Ed25519, CLASSICAL)?
+        let server: Option<Transport> = try Transport.server(one(old))
+        assert server.is_none()
+        let client: Option<Transport> = try Transport.client(old.to_blob()?)
+        assert client.is_none()
+        let (c, _) = pair(.Mldsa44Ed25519)?
+        let kex: Option<()> = try c.set_kex_algorithms([.Curve25519])
+        assert kex.is_none()
+        // A client that allows only X25519, against a default server.
+        let host = sshkey.Key.generate(.Mldsa44Ed25519)?
+        let c = Transport.client_with(host.to_blob()?, CLASSICAL)?
+        c.set_kex_algorithms([.Curve25519])?
+        let s = Transport.server(one(host))?
+        let r: Option<()> = try pump(mut c, mut s)
+        assert r.is_none() && !s.is_ready() && !c.is_ready()
+    }
+}
+
+test "classical host keys and key exchange work when both ends allow them" {
+    provide { sshkey.Ossl } {
+        for t in [sshkey.KeyType.Ed25519, sshkey.KeyType.Mldsa44Ed25519] {
+            let host = sshkey.Key.generate_with(t, CLASSICAL)?
+            let c = Transport.client_with(host.to_blob()?, CLASSICAL)?
+            c.set_kex_algorithms([.Curve25519])?
+            let s = Transport.server_with(one(host), CLASSICAL)?
+            pump(mut c, mut s)?
+            assert c.is_ready() && s.is_ready() && s.kex_algorithm() == .Curve25519
+            c.send(msg("hello"))?
+            c.start_rekey()?
+            pump(mut c, mut s)?
+            expect(mut s, "hello")
+            assert s.kex_count() == 2
+        }
+    }
+}
+
+test "allowing classical algorithms still prefers a hybrid" {
+    provide { sshkey.Ossl } {
+        let old = sshkey.Key.generate_with(.Ed25519, CLASSICAL)?
+        let new = sshkey.Key.generate(.Mldsa44Ed25519)?
+        // A server with both kinds of host key answers with the one the client trusts.
+        for trusted in [old.clone(), new.clone()] {
+            let keys = one(new)
+            keys.push(old.clone())
+            let c = Transport.client_with(trusted.to_blob()?, CLASSICAL)?
+            let s = Transport.server_with(move keys, CLASSICAL)?
+            pump(mut c, mut s)?
+            assert c.is_ready() && s.kex_algorithm() == .Mlkem768X25519
+        }
+    }
+}

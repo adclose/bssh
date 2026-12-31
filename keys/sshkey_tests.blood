@@ -87,3 +87,57 @@ test "hostile blobs never trap" (seed: u64) {
         }
     }
 }
+
+const CLASSICAL: Algorithms = Algorithms { classical: true }
+
+test "classical keys are refused everywhere unless asked for" {
+    provide { Ossl } {
+        let made: Option<Key> = try Key.generate(.Ed25519)
+        assert made.is_none()
+        let key = Key.generate_with(.Ed25519, CLASSICAL)?
+        let from_blob: Option<Key> = try Key.from_blob(key.to_blob()?)
+        assert from_blob.is_none()
+        let from_line: Option<Key> = try Key.from_line(key.to_line()?)
+        assert from_line.is_none()
+        let file = key.to_private_file("c")?
+        let from_file: Option<(Key, Vec<u8>)> = try Key.from_private_file(file.view_of())
+        assert from_file.is_none()
+        let locked = key.to_encrypted_private_file("c", "pw", 1u32)?
+        let from_locked: Option<(Key, Vec<u8>)> = try Key.from_encrypted_private_file(locked.view_of(), "pw")
+        assert from_locked.is_none()
+    }
+}
+
+test "ssh-ed25519 works when asked for" {
+    provide { Ossl } {
+        let key = Key.generate_with(.Ed25519, CLASSICAL)?
+        assert Key.from_blob_with(key.to_blob()?, CLASSICAL)?.equal_public(key)
+        assert Key.from_line_with(key.to_line()?, CLASSICAL)?.equal_public(key)
+        let (plain, _) = Key.from_private_file_with(key.to_private_file("c")?.view_of(), "", CLASSICAL)?
+        let (again, _) = Key.from_private_file_with(key.to_encrypted_private_file("c", "pw", 1u32)?.view_of(), "pw", CLASSICAL)?
+        for k in [plain, again] {
+            let sig = k.sign("data")?
+            key.verify(sig, "data")?
+            let other: Option<()> = try key.verify(sig, "datA")
+            assert other.is_none()
+            sig[sig.len() - 1] = sig[sig.len() - 1] ^ 1u8
+            let bad: Option<()> = try key.verify(sig, "data")
+            assert bad.is_none()
+        }
+    }
+}
+
+test "a classical key cannot sign or hold a certificate" {
+    provide { Ossl } {
+        let classical = Key.generate_with(.Ed25519, CLASSICAL)?
+        let modern = Key.generate(.Mldsa44Ed25519)?
+        let p = CertParams {
+            kind: .User, serial: 1, key_id: [], principals: [std.bytes.of_str("u")],
+            valid_after: 0, valid_before: std.u64.MAX, critical: [], extensions: [],
+        }
+        let signed: Option<Key> = try modern.certify(classical, p)
+        assert signed.is_none()
+        let held: Option<Key> = try classical.certify(modern, p)
+        assert held.is_none()
+    }
+}

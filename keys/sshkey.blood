@@ -3,12 +3,27 @@
 
 namespace sshkey
 
-/// The two composite types this port supports. Classical-only types do not exist here.
+/// The two composite types, and one that is not post-quantum.
 @derive(Copy, Eq, Show)
 pub enum KeyType {
     Mldsa87P384,
     Mldsa44Ed25519,
+    /// `ssh-ed25519`: classical, refused unless `Algorithms.classical` is set. No certificates.
+    Ed25519,
 }
+
+/// Which algorithms to accept. The default is post-quantum only, and so is every function
+/// that does not take one of these.
+@derive(Copy, Eq, Show)
+pub struct Algorithms {
+    /// Also accept algorithms a quantum computer could break.
+    classical: bool = false,
+}
+
+/// Whether `a` admits keys of type `t`.
+pub fn Algorithms.allows(a: Algorithms, t: KeyType) -> bool { a.classical || !t.is_classical() }
+
+pub fn KeyType.is_classical(t: KeyType) -> bool { t == .Ed25519 }
 
 @derive(Copy, Eq, Show)
 pub enum KeyErr {
@@ -77,6 +92,7 @@ pub fn KeyType.name(t: KeyType) -> str {
     match t {
         .Mldsa87P384 => "ssh-mldsa87-p384",
         .Mldsa44Ed25519 => "ssh-mldsa44-ed25519",
+        .Ed25519 => "ssh-ed25519",
     }
 }
 
@@ -84,6 +100,7 @@ pub fn KeyType.from_name(name: [u8]) -> KeyType fails { KeyErr } {
     let got = name.to_vec()
     if got == std.bytes.of_str("ssh-mldsa87-p384") { return .Mldsa87P384 }
     if got == std.bytes.of_str("ssh-mldsa44-ed25519") { return .Mldsa44Ed25519 }
+    if got == std.bytes.of_str("ssh-ed25519") { return .Ed25519 }
     fail KeyErr.KeyTypeUnknown
 }
 
@@ -91,11 +108,13 @@ priv fn KeyType.label(t: KeyType) -> str {
     match t {
         .Mldsa87P384 => "COMPSIG-MLDSA87-ECDSA-P384-SHA512",
         .Mldsa44Ed25519 => "COMPSIG-MLDSA44-Ed25519-SHA512",
+        // Not a composite: never asked for.
+        .Ed25519 => "",
     }
 }
 
 priv fn KeyType.level(t: KeyType) -> i32 {
-    match t { .Mldsa87P384 => 87, .Mldsa44Ed25519 => 44 }
+    match t { .Mldsa87P384 => 87, .Mldsa44Ed25519 => 44, .Ed25519 => 0 }
 }
 
 /// A public key, with the private half and a certificate when there are any.
@@ -104,7 +123,8 @@ pub struct Key {
     priv kind: KeyType,
     // Exactly the contents of the public blob's key string.
     priv public: Vec<u8>,
-    // 44: ML-DSA seed, Ed25519 seed. 87: ML-DSA seed, P-384 scalar. Empty if public only.
+    // 44: ML-DSA seed, Ed25519 seed. 87: ML-DSA seed, P-384 scalar. Ed25519: its seed.
+    // Empty if public only.
     priv secret: std.bytes.Bytes,
     priv cert: Option<Cert>,
 }
@@ -147,12 +167,17 @@ priv fn ok(code: i32) fails { KeyErr } {
 }
 
 priv fn mldsa_len(t: KeyType) -> (u64, u64) {
-    match t { .Mldsa87P384 => (MLDSA87_PK, MLDSA87_SIG), .Mldsa44Ed25519 => (MLDSA44_PK, MLDSA44_SIG) }
+    match t { .Mldsa87P384 => (MLDSA87_PK, MLDSA87_SIG), .Mldsa44Ed25519 => (MLDSA44_PK, MLDSA44_SIG), .Ed25519 => (0, 0) }
 }
 
 /// The public key string for a secret. `point` is only used by the P-384 type,
 /// whose point cannot be derived from the ML-DSA half.
 priv fn public_of(t: KeyType, secret: [u8], point: [u8]) -> Vec<u8> needs { Ossl } fails { KeyErr, bssh.SshErr } {
+    if t == .Ed25519 {
+        let ed = zeros(SEED)
+        ok(Ossl.ed25519_public(secret[0..SEED], mut ed))?
+        return ed
+    }
     let (pk_len, _) = mldsa_len(t)
     let pk = zeros(pk_len)
     ok(Ossl.mldsa_public(t.level(), secret[0..SEED], mut pk))?
@@ -165,6 +190,7 @@ priv fn public_of(t: KeyType, secret: [u8], point: [u8]) -> Vec<u8> needs { Ossl
             ok(Ossl.ed25519_public(secret[SEED..2 * SEED], mut ed))?
             out.put(ed)?
         }
+        .Ed25519 => {}
     }
     out.ptr().to_vec()
 }
@@ -173,20 +199,30 @@ priv fn public_of(t: KeyType, secret: [u8], point: [u8]) -> Vec<u8> needs { Ossl
 /// leaves a copy behind.
 priv fn secret_buffer() -> std.bytes.Bytes { std.bytes.Bytes.with_capacity(128) }
 
-/// `ssh_mldsa*_generate`.
+/// `ssh_mldsa*_generate`. Post-quantum types only.
 pub fn Key.generate(t: KeyType) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
+    Key.generate_with(t, Algorithms {})?
+}
+
+pub fn Key.generate_with(t: KeyType, allowed: Algorithms) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
+    if !allowed.allows(t) { fail KeyErr.KeyTypeUnknown }
     let secret = secret_buffer()
     errdefer secret.zeroize()
     let seed = zeros(SEED)
     defer std.mem.volatile_zero(mut seed)
     ok(Ossl.random(mut seed))?
     secret.push_bytes(seed)
+    if t == .Ed25519 {
+        let public = public_of(t, secret.view_of(), "")?
+        return Key { kind: t, public, secret, cert: Option<Cert>.None }
+    }
     let point = zeros(P384_POINT)
     let other = zeros(if t == .Mldsa87P384 { P384_PRIV } else { SEED })
     defer std.mem.volatile_zero(mut other)
     match t {
         .Mldsa87P384 => ok(Ossl.p384_generate(mut other, mut point))?,
         .Mldsa44Ed25519 => ok(Ossl.random(mut other))?,
+        .Ed25519 => {}
     }
     secret.push_bytes(other)
     let public = public_of(t, secret.view_of(), point)?
@@ -217,12 +253,18 @@ priv fn parse_name(name: [u8]) -> (KeyType, bool) fails { KeyErr } {
     let suffix = std.bytes.of_str(CERT_SUFFIX)
     let cert = name.len >= suffix.len() && name[name.len - suffix.len()..name.len].to_vec() == suffix
     let plain = if cert { name[0..name.len - suffix.len()] } else { name }
-    (KeyType.from_name(plain)?, cert)
+    let kind = KeyType.from_name(plain)?
+    // Classical certificates are named differently and are not supported.
+    if cert && kind.is_classical() { fail KeyErr.KeyTypeUnknown }
+    (kind, cert)
 }
 
 /// Checks the inside of a public key string.
 priv fn check_public(t: KeyType, public: [u8]) needs { Ossl } fails { KeyErr, bssh.SshErr } {
     match t {
+        .Ed25519 => {
+            if public.len != 32 { fail KeyErr.KeyInvalid }
+        }
         .Mldsa44Ed25519 => {
             if public.len != MLDSA44_PK + 32 { fail KeyErr.KeyInvalid }
         }
@@ -244,21 +286,26 @@ priv fn read_public(t: KeyType, mut b: bssh.SshBuf) -> Vec<u8> needs { Ossl } fa
 }
 
 /// A public key blob that must not be a certificate.
-priv fn plain_from_blob(blob: [u8]) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
+priv fn plain_from_blob(blob: [u8], allowed: Algorithms) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
     let b = bssh.SshBuf.from(blob)?
     let name = b.get_cstring()?
     let kind = KeyType.from_name(name)?
+    if !allowed.allows(kind) { fail KeyErr.KeyTypeUnknown }
     let public = read_public(kind, mut b)?
     if b.len() != 0 { fail KeyErr.UnexpectedTrailingData }
     Key { kind, public, secret: std.bytes.Bytes.new(), cert: Option<Cert>.None }
 }
 
-/// `sshkey_from_blob`: a public key or certificate, and nothing after it.
+/// `sshkey_from_blob`: a public key or certificate, and nothing after it. Post-quantum only.
 pub fn Key.from_blob(blob: [u8]) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
+    Key.from_blob_with(blob, Algorithms {})?
+}
+
+pub fn Key.from_blob_with(blob: [u8], allowed: Algorithms) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
     let b = bssh.SshBuf.from(blob)?
     let name = b.get_cstring()?
     let (kind, certified) = parse_name(name)?
-    if !certified { return plain_from_blob(blob)? }
+    if !certified { return plain_from_blob(blob, allowed)? }
     b.skip_string()? // the nonce
     let public = read_public(kind, mut b)?
     let cert = parse_cert(mut b, blob)?
@@ -307,8 +354,8 @@ priv fn parse_cert(mut b: bssh.SshBuf, blob: [u8]) -> Cert needs { Ossl } fails 
     check_pairs(critical)?
     check_pairs(extensions)?
 
-    // Only a plain post-quantum key can sign, so classical authorities cannot.
-    let authority: Option<Key> = try plain_from_blob(signer)
+    // Only a plain post-quantum key can sign. No setting admits a classical authority.
+    let authority: Option<Key> = try plain_from_blob(signer, Algorithms {})
     let .Some(authority) = authority else { fail KeyErr.CertBadSigningKey }
     authority.verify(signature, blob[0..signed_len])?
     Cert {
@@ -344,7 +391,8 @@ pub fn push_cert_option(mut out: bssh.SshBuf, name: str, value: str) fails { bss
 
 /// `sshkey_certify`: `subject`'s public key, certified by the private key `ca`.
 pub fn Key.certify(subject: Key, ca: Key, p: CertParams) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
-    if ca.is_cert() { fail KeyErr.CertBadSigningKey }
+    if ca.is_cert() || ca.kind.is_classical() { fail KeyErr.CertBadSigningKey }
+    if subject.kind.is_classical() { fail KeyErr.CertInvalid }
     if p.principals.len() > MAX_PRINCIPALS { fail KeyErr.CertInvalid }
     let nonce = zeros(32)
     ok(Ossl.random(mut nonce))?
@@ -459,6 +507,14 @@ priv fn pad_left(v: [u8], width: u64) -> Vec<u8> requires v.len <= width {
 pub fn Key.sign(k: Key, data: [u8]) -> Vec<u8> needs { Ossl } fails { KeyErr, bssh.SshErr } {
     if !k.has_private() { fail KeyErr.NoPrivateKey }
     let secret = k.secret.view_of()
+    if k.kind == .Ed25519 {
+        let ed = zeros(64)
+        ok(Ossl.ed25519_sign(secret[0..SEED], data, mut ed))?
+        let out = bssh.SshBuf.new()
+        out.put_cstring(k.kind.name())?
+        out.put_string(ed)?
+        return out.ptr().to_vec()
+    }
     let m = m_prime(k.kind, data)?
     let (_, sig_len) = mldsa_len(k.kind)
     let mldsa = zeros(sig_len)
@@ -478,6 +534,7 @@ pub fn Key.sign(k: Key, data: [u8]) -> Vec<u8> needs { Ossl } fails { KeyErr, bs
             inner.put_bignum2_bytes(rs[0..P384_PRIV])?
             inner.put_bignum2_bytes(rs[P384_PRIV..2 * P384_PRIV])?
         }
+        .Ed25519 => {}
     }
     let out = bssh.SshBuf.new()
     out.put_cstring(k.kind.name())?
@@ -491,13 +548,19 @@ priv fn p384_point(public: [u8]) -> Vec<u8> fails { KeyErr } {
     public[MLDSA87_PK + 4..public.len].to_vec()
 }
 
-/// `sshkey_verify`. Returns only if both halves of the signature are good.
+/// `sshkey_verify`. Returns only if the signature, or both halves of a composite, is good.
 pub fn Key.verify(k: Key, sig: [u8], data: [u8]) needs { Ossl } fails { KeyErr, bssh.SshErr } {
     let b = bssh.SshBuf.from(sig)?
     let name = b.get_cstring()?
     let inner = b.froms()?
     if name != std.bytes.of_str(k.kind.name()) { fail KeyErr.KeyTypeMismatch }
     if b.len() != 0 { fail KeyErr.UnexpectedTrailingData }
+    if k.kind == .Ed25519 {
+        if inner.len() != 64 || Ossl.ed25519_verify(k.public, data, inner.ptr()) != 1 {
+            fail KeyErr.SignatureInvalid
+        }
+        return
+    }
     let (pk_len, sig_len) = mldsa_len(k.kind)
     if inner.len() < sig_len { fail KeyErr.SignatureInvalid }
     let mldsa = inner.get(sig_len)?
@@ -522,6 +585,7 @@ pub fn Key.verify(k: Key, sig: [u8], data: [u8]) needs { Ossl } fails { KeyErr, 
             for i in 0..tail.len() { rs.push(tail[i]) }
             if Ossl.p384_verify(p384_point(k.public)?, m, rs) != 1 { fail KeyErr.SignatureInvalid }
         }
+        .Ed25519 => {}
     }
 }
 
@@ -556,8 +620,12 @@ priv fn skip_blank(s: str, from: u64) -> u64 {
     }
 }
 
-/// `sshkey_read`: a `name base64 [comment]` line. Options are not accepted.
+/// `sshkey_read`: a `name base64 [comment]` line. Options are not accepted. Post-quantum only.
 pub fn Key.from_line(line: str) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
+    Key.from_line_with(line, Algorithms {})?
+}
+
+pub fn Key.from_line_with(line: str, allowed: Algorithms) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
     let bytes = std.bytes.of_str(line)
     let start = skip_blank(line, 0)
     let name_end = word_end(line, start)
@@ -566,7 +634,7 @@ pub fn Key.from_line(line: str) -> Key needs { Ossl } fails { KeyErr, bssh.SshEr
     let data_end = word_end(line, data_start)
     let blob = bssh.SshBuf.new()
     blob.b64tod(bytes[data_start..data_end])?
-    let key = Key.from_blob(blob.ptr())?
+    let key = Key.from_blob_with(blob.ptr(), allowed)?
     if key.kind != kind || key.is_cert() != certified { fail KeyErr.KeyTypeMismatch }
     key
 }
@@ -582,6 +650,14 @@ priv fn Key.serialize_private(k: Key, mut b: bssh.SshBuf) fails { KeyErr, bssh.S
     let secret = k.secret.view_of()
     match k.kind {
         .Mldsa44Ed25519 => b.put_string(secret)?,
+        .Ed25519 => {
+            // The seed, then the public key again.
+            let sk = bssh.SshBuf.new()
+            defer sk.wipe()
+            sk.put(secret)?
+            sk.put(k.public)?
+            b.put_stringb(sk)?
+        }
         .Mldsa87P384 => {
             let sk = bssh.SshBuf.new()
             defer sk.wipe()
@@ -593,9 +669,10 @@ priv fn Key.serialize_private(k: Key, mut b: bssh.SshBuf) fails { KeyErr, bssh.S
 }
 
 /// Reads a private key and requires that it matches its own public key.
-priv fn deserialize_private(mut b: bssh.SshBuf) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
+priv fn deserialize_private(mut b: bssh.SshBuf, allowed: Algorithms) -> Key needs { Ossl } fails { KeyErr, bssh.SshErr } {
     let name = b.get_cstring()?
     let (kind, certified) = parse_name(name)?
+    if !allowed.allows(kind) { fail KeyErr.KeyTypeUnknown }
     let public: Vec<u8> = []
     let cert = Option<Cert>.None
     if certified {
@@ -612,6 +689,12 @@ priv fn deserialize_private(mut b: bssh.SshBuf) -> Key needs { Ossl } fails { Ke
     let secret = secret_buffer()
     errdefer secret.zeroize()
     match kind {
+        .Ed25519 => {
+            if sk.len() != 2 * SEED { fail KeyErr.KeyInvalid }
+            secret.push_bytes(sk.ptr()[0..SEED])
+            let again: Vec<u8> = sk.ptr()[SEED..2 * SEED].to_vec()
+            if again != public || public_of(kind, secret.view_of(), "")? != public { fail KeyErr.KeyInvalid }
+        }
         .Mldsa44Ed25519 => {
             if sk.len() != 2 * SEED { fail KeyErr.KeyInvalid }
             secret.push_bytes(sk.ptr())
@@ -732,6 +815,11 @@ pub fn Key.from_private_file(text: [u8]) -> (Key, Vec<u8>) needs { Ossl } fails 
 /// The same for a file that may need `passphrase`; `aes256-ctr` (what
 /// `ssh-keygen` writes) and `aes256-gcm@openssh.com` are accepted.
 pub fn Key.from_encrypted_private_file(text: [u8], passphrase: [u8]) -> (Key, Vec<u8>) needs { Ossl } fails { KeyErr, bssh.SshErr } {
+    Key.from_private_file_with(text, passphrase, Algorithms {})?
+}
+
+/// Either kind of file (`passphrase` may be empty), with the key types in `allowed`.
+pub fn Key.from_private_file_with(text: [u8], passphrase: [u8], allowed: Algorithms) -> (Key, Vec<u8>) needs { Ossl } fails { KeyErr, bssh.SshErr } {
     let all = bssh.SshBuf.from(text)?
     defer all.wipe()
     let begin = std.bytes.of_str(MARK_BEGIN)
@@ -790,7 +878,7 @@ pub fn Key.from_encrypted_private_file(text: [u8], passphrase: [u8]) -> (Key, Ve
         if encrypted { fail KeyErr.WrongPassphrase }
         fail KeyErr.KeyInvalid
     }
-    let key = deserialize_private(mut body)?
+    let key = deserialize_private(mut body, allowed)?
     errdefer key.wipe()
     if key.to_blob()? != pubblob { fail KeyErr.KeyInvalid }
     let comment = body.get_cstring()?

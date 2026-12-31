@@ -16,7 +16,11 @@ is. What exists:
 | `sshsftp` (`sftp/`) | SFTP version 3 server over a storage interface you supply. Does no I/O | Nothing: `caps: []`, no C |
 | `sshserver` (`server/`) | Login, the session channel and the `sftp` subsystem, joining the two above. Does no I/O | `sshtransport`, `sshsftp` |
 
-See [PORT.md](PORT.md) for the plan. The translation was written with AI assistance (Claude) and has not been
+**Post-quantum by default.** Algorithms a quantum computer could break are refused unless you turn
+them on: see [Classical algorithms](#classical-algorithms).
+
+The goal is a drop-in replacement for OpenSSH. It is far from that today: there are no `ssh`,
+`sshd`, `scp` or `ssh-keygen` programs. See [PORT.md](PORT.md) for the plan. The translation was written with AI assistance (Claude) and has not been
 independently reviewed. Do not rely on it for security. Licensed as OpenSSH is; see [LICENCE](LICENCE) and the notice
 at the top of each translated file.
 
@@ -52,6 +56,23 @@ blood test && blood check && blood lint
 sh keys/check-abi.sh            # pass the include directory if not /opt/homebrew/include
 ```
 
+## Classical algorithms
+
+Off by default. Every function that takes no `sshkey.Algorithms` is post-quantum only. To allow the rest:
+
+```
+let allowed = sshkey.Algorithms { classical: true }
+let c = sshserver.Connection.new_with(host_keys, allowed)?
+let k = sshkey.Key.from_line_with(line, allowed)?
+```
+
+- This adds `ssh-ed25519` host and user keys and `curve25519-sha256`. The hybrids are still offered
+  first. ECDSA, RSA and classical certificates are not supported yet.
+- Peers must still have strict key exchange, so OpenSSH 9.6 or later, or an older one with that fix.
+- Traffic exchanged with X25519 alone can be recorded now and read once a quantum computer exists.
+- Checked on 2026-12-31 (Linux arm64) with `sftp` from OpenSSH 9.6p1 and from the source commit above:
+  3 MB each way, rekeying, and refusal of each classical algorithm when this is off.
+
 ## Transport
 
 ```
@@ -64,7 +85,7 @@ let next = t.next_message()
 ```
 
 - Key exchange: `mlkem768x25519-sha256` and `mlkem768nistp256-sha256`. Cipher:
-  `aes256-gcm@openssh.com`. No compression. There is nothing else to turn on.
+  `aes256-gcm@openssh.com`. No compression.
 - A client must be given the server's host key, and accepts no other. Certificates are not yet
   accepted as host keys.
 - Strict key exchange is required: a peer that does not offer it is refused.
@@ -176,7 +197,7 @@ memory, and it cannot cover copies made by the compiler, OpenSSL's own allocatio
 
 ### Limits
 
-- Only post-quantum keys. Certificates signed by a classical authority are refused, including
+- Only post-quantum keys, unless `ssh-ed25519` is [turned on](#classical-algorithms). Certificates signed by a classical authority are refused, including
   OpenSSH's own certificate test files.
 - Times in `authorized_keys` must end in `Z` or `UTC`; OpenSSH also accepts local time.
 - `permitopen` ports are numbers or `*`, not service names.

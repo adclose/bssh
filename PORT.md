@@ -1,7 +1,8 @@
 # Porting OpenSSH to Blood
 
-A translation of the parts of OpenSSH that a post-quantum server needs, published as a standalone
-Blood package. Source: `openssh/openssh-portable` at
+The goal is a drop-in replacement for OpenSSH: the same programs, options, configuration files and
+file formats, post-quantum by default, with classical algorithms available only behind a flag. So
+far it is a set of libraries, published as standalone Blood packages. Source: `openssh/openssh-portable` at
 `ff2488f5da81687e579b8ff3152755a85b82b4d0` (10.7).
 
 ## Contributing it
@@ -16,7 +17,8 @@ the issue are done by a person, or with their explicit approval.**
 - A translation is a derived work: keep each source file's copyright and license notice in the
   translated file, and ship OpenSSH's `LICENCE`. The package is not "OpenSSH" and must not suggest
   it is endorsed by that project.
-- Post-quantum only: classical-only algorithms are not ported.
+- Post-quantum by default. A classical algorithm is refused unless the caller passes
+  `sshkey.Algorithms { classical: true }`, and every new entry point must keep that default.
 - Cryptography is not translated. OpenSSH calls OpenSSL; so does the port.
 - Translate behavior and limits faithfully, in idiomatic Blood. No trap on any input.
 - Port OpenSSH's unit tests along with the code.
@@ -33,7 +35,19 @@ Line counts are C source in the files listed, including parts that will be left 
 | 4 | `sftp-server.c`, `sftp-common.c` | 2,600 | Over a pluggable storage interface |
 | 5 | `auth2*`, `channels.c`, server loop | up to 17,300 | Much is forwarding, shells and PAM: not ported |
 
-The client programs, agent and key tools are out of scope unless asked for.
+### Toward a drop-in replacement
+
+| Stage | What | Notes |
+| --- | --- | --- |
+| 6 | Classical algorithms, off by default | `ssh-ed25519` and `curve25519-sha256` done. To do: ECDSA, RSA (SHA-2), classical certificates, `sntrup761x25519`, other ciphers and MACs |
+| 7 | `sshd`, SFTP only | Listener, disk storage, `sshd_config`, `authorized_keys` with its options, time and connection limits, privilege separation |
+| 8 | `sshd`, complete | Shells and commands, PTYs, PAM, forwarding, login records |
+| 9 | `ssh-keygen`, `ssh-agent`, `ssh-add`, `ssh-keyscan` | Same options and files |
+| 10 | `ssh`, `scp`, `sftp` | `ssh_config`, `known_hosts`, forwarding, multiplexing, jump hosts |
+| 11 | Proof | OpenSSH's own `regress/` suite run against these programs |
+
+"Drop-in" is claimed only when stage 11 passes. With classical algorithms off, clients and keys
+that are not post-quantum cannot connect, so replacing an existing server usually needs the flag.
 
 ## Status
 
@@ -59,3 +73,7 @@ Linux run.
 
 0.6.0 adds what a privilege-separated server needs, after OpenSSH's `monitor.c`: a host key held
 outside the connection, and `Auth.accept`. `Auth` implementations must add `accept`, returning true.
+
+Stage 6 begun 2026-12-31: `Algorithms`, `ssh-ed25519` and `curve25519-sha256`. `blood test` (94 tests
+in all), `check` and `lint` pass on Linux arm64. `KeyType` and `KexAlg` have a new case each, which
+breaks an exhaustive `match` on them. A client now asks only for the type of the host key it trusts.
