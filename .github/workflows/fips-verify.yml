@@ -31,10 +31,12 @@ jobs:
     env:
       VERSION: "3.5.9"
       SHA256: 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+      # Blood needs Clang 16+; the provider itself is built with gcc 12, as the policy lists.
+      BLOOD_CC: clang-16
     steps:
       # No libssl-dev: the only OpenSSL to build against is the one made below.
       - name: Install build tools
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc make perl clang libc6-dev curl ca-certificates git xz-utils >/dev/null
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc make perl clang-16 libc6-dev curl ca-certificates git xz-utils >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Install Blood
