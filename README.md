@@ -80,7 +80,7 @@ let k = sshkey.Key.from_line_with(line, allowed)?
 Every pull request is built and tested on Linux (x86-64, arm64) and macOS, and again with a FIPS
 provider enforced (`ci/fips-test.sh`; a self-built provider, not a validated configuration). CodeQL
 scans the C. [OpenCode](https://opencode.ai) posts a code review, and a security review when code or
-CI files change, using Claude models through OpenRouter. Those two need the `OPENROUTER_API_KEY`
+CI files change, using DeepSeek V4.1 Flash 1214 (TEE) through OpenRouter. Those two need the `OPENROUTER_API_KEY`
 repository secret, do not run for forks, can only read files, and only comment: they do
 not replace review by a person.
 
