@@ -26,6 +26,7 @@ const STRICT_CLIENT: str = "kex-strict-c-v00@openssh.com"
 const STRICT_SERVER: str = "kex-strict-s-v00@openssh.com"
 const EXT_INFO_CLIENT: str = "ext-info-c"
 const SIG_ALGS: str = "ssh-mldsa87-p384,ssh-mldsa44-ed25519"
+const SIG_ALGS_CLASSICAL: str = "ssh-mldsa87-p384,ssh-mldsa44-ed25519,ssh-ed25519"
 
 const LINE_MAX: u64 = 8192
 const PRE_BANNER_LINES: u64 = 1024
@@ -35,7 +36,12 @@ const QUEUE_MAX: u64 = 1024
 pub const REKEY_BYTES: u64 = 1073741824
 const REKEY_PACKETS: u64 = 2147483648
 
-priv fn default_kex() -> Vec<KexAlg> { [.Mlkem768X25519, .Mlkem768Nistp256] }
+/// Hybrids first: X25519 alone is only for a peer that has neither.
+priv fn default_kex(allowed: sshkey.Algorithms) -> Vec<KexAlg> {
+    let out: Vec<KexAlg> = [.Mlkem768X25519, .Mlkem768Nistp256]
+    if allowed.classical { out.push(.Curve25519) }
+    out
+}
 
 @derive(Copy, Eq, Show)
 priv enum Phase {
@@ -77,6 +83,10 @@ priv fn Pending.none() -> Pending { Pending { host_key: [], reply: [], secret: [
 pub struct Transport {
     priv server: bool,
     priv host_keys: Vec<sshkey.Key>,
+    /// What may be used, for key exchange, host keys and user keys.
+    priv allowed: sshkey.Algorithms,
+    /// Client only: the type of `trusted`, the only one worth asking for.
+    priv trusted_type: str,
     /// The host keys here are public: the caller signs.
     priv external: bool,
     priv pending: Pending,
@@ -117,9 +127,9 @@ pub struct Transport {
     priv completed: u64,
 }
 
-priv fn make(server: bool, move host_keys: Vec<sshkey.Key>, move trusted: Vec<u8>) -> Transport needs { sshkey.Ossl } fails { bssh.SshErr } {
+priv fn make(server: bool, move host_keys: Vec<sshkey.Key>, move trusted: Vec<u8>, move trusted_type: str, allowed: sshkey.Algorithms) -> Transport needs { sshkey.Ossl } fails { bssh.SshErr } {
     let t = Transport {
-        server, host_keys, external: false, pending: Pending.none(), trusted, kex_offer: default_kex(), rekey_bytes: REKEY_BYTES,
+        server, host_keys, external: false, pending: Pending.none(), trusted, trusted_type, allowed, kex_offer: default_kex(allowed), rekey_bytes: REKEY_BYTES,
         input: bssh.SshBuf.new(), output: bssh.SshBuf.new(), messages: [], queued: [],
         peer_version: [], have_version: false, pre_lines: 0, dead: false,
         send_keys: Direction.off(), recv_keys: Direction.off(),
@@ -134,25 +144,34 @@ priv fn make(server: bool, move host_keys: Vec<sshkey.Key>, move trusted: Vec<u8
     t
 }
 
-/// A server with one or more plain private host keys.
+/// A server with one or more plain private host keys. Post-quantum only.
 pub fn Transport.server(move host_keys: Vec<sshkey.Key>) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    Transport.server_with(move host_keys, sshkey.Algorithms {})?
+}
+
+pub fn Transport.server_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
     if host_keys.len() == 0 { fail TransportErr.HostKeyRejected }
     for k in host_keys {
-        if !k.has_private() || k.is_cert() { fail TransportErr.HostKeyRejected }
+        if !k.has_private() || k.is_cert() || !allowed.allows(k.kind()) { fail TransportErr.HostKeyRejected }
     }
     let none: Vec<u8> = []
-    make(true, move host_keys, move none)?
+    make(true, move host_keys, move none, "", allowed)?
 }
 
 /// A server that does not hold its private host keys. When `signature_request` returns
 /// something, sign it elsewhere, pass the result to `sign_reply` and call `feed` again.
+/// Post-quantum only.
 pub fn Transport.server_external(move host_keys: Vec<sshkey.Key>) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    Transport.server_external_with(move host_keys, sshkey.Algorithms {})?
+}
+
+pub fn Transport.server_external_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
     if host_keys.len() == 0 { fail TransportErr.HostKeyRejected }
     for k in host_keys {
-        if k.has_private() || k.is_cert() { fail TransportErr.HostKeyRejected }
+        if k.has_private() || k.is_cert() || !allowed.allows(k.kind()) { fail TransportErr.HostKeyRejected }
     }
     let none: Vec<u8> = []
-    let t = make(true, move host_keys, move none)?
+    let t = make(true, move host_keys, move none, "", allowed)?
     t.external = true
     t
 }
@@ -176,23 +195,32 @@ pub fn Transport.sign_reply(mut t: Transport, signature: [u8]) needs { sshkey.Os
     }
     // A wrong signature is caught here and not by the client.
     let hash = sha256(p.hash_input.view_of())?
-    sshkey.Key.from_blob(p.host_key)?.verify(signature, hash)?
+    sshkey.Key.from_blob_with(p.host_key, t.allowed)?.verify(signature, hash)?
     t.reply_kex(p.host_key, p.reply, p.secret, hash, signature)?
     t.dead = false
 }
 
 /// A client that accepts exactly the server key in `trusted` (a public key blob).
-/// There is no way to connect without one.
+/// There is no way to connect without one. Post-quantum only.
 pub fn Transport.client(trusted: [u8]) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
-    if trusted.len == 0 { fail TransportErr.HostKeyRejected }
+    Transport.client_with(trusted, sshkey.Algorithms {})?
+}
+
+pub fn Transport.client_with(trusted: [u8], allowed: sshkey.Algorithms) -> Transport needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    let parsed: Option<sshkey.Key> = try sshkey.Key.from_blob_with(trusted, allowed)
+    let .Some(key) = parsed else { fail TransportErr.HostKeyRejected }
+    if key.is_cert() { fail TransportErr.HostKeyRejected }
     let no_keys: Vec<sshkey.Key> = []
     let pinned = trusted.to_vec()
-    make(false, move no_keys, move pinned)?
+    make(false, move no_keys, move pinned, key.type_name(), allowed)?
 }
 
 /// Restricts or reorders the key exchanges offered. Call before the first `feed`.
 pub fn Transport.set_kex_algorithms(mut t: Transport, algorithms: Vec<KexAlg>) fails { TransportErr } {
     if t.sent_init || algorithms.len() == 0 { fail TransportErr.NotReady }
+    for a in algorithms {
+        if a == .Curve25519 && !t.allowed.classical { fail TransportErr.NoCommonAlgorithm }
+    }
     t.kex_offer = algorithms.clone()
 }
 
@@ -212,6 +240,9 @@ pub fn Transport.close(mut t: Transport) {
     t.input.wipe()
     t.output.wipe()
 }
+
+/// What this end was told to allow.
+pub fn Transport.allowed(t: Transport) -> sshkey.Algorithms { t.allowed }
 
 /// Whether a key exchange has completed and messages can be sent.
 pub fn Transport.is_ready(t: Transport) -> bool { !t.dead && t.completed > 0 }
@@ -296,7 +327,8 @@ priv fn Transport.kex_names(t: Transport) -> str {
 }
 
 priv fn Transport.host_key_names(t: Transport) -> str {
-    if !t.server { return SIG_ALGS.clone() }
+    // Asking for other types would let a server with several keys answer with the wrong one.
+    if !t.server { return t.trusted_type.clone() }
     let out = ""
     for k in t.host_keys {
         if out.len() > 0 { out.push(",") }
@@ -397,7 +429,8 @@ priv fn Transport.on_kexinit(mut t: Transport, payload: [u8], seq: u32) needs { 
 
     if t.completed == 0 {
         // Strict ordering closes the prefix-truncation attack; peers without it
-        // are refused. Every peer that speaks ML-KEM has it.
+        // are refused. Every peer that speaks ML-KEM has it; with classical algorithms
+        // on, this still shuts out peers older than OpenSSH 9.6.
         let marker = if t.server { STRICT_CLIENT } else { STRICT_SERVER }
         if !contains(peer[0], marker) { fail TransportErr.NoCommonAlgorithm }
         if seq != 0u32 { fail TransportErr.Protocol }
@@ -412,6 +445,8 @@ priv fn Transport.on_kexinit(mut t: Transport, payload: [u8], seq: u32) needs { 
         t.alg = .Mlkem768X25519
     } else if chosen == std.bytes.of_str(KexAlg.Mlkem768Nistp256.name()) {
         t.alg = .Mlkem768Nistp256
+    } else if chosen == std.bytes.of_str(KexAlg.Curve25519.name()) && t.allowed.classical {
+        t.alg = .Curve25519
     } else {
         fail TransportErr.NoCommonAlgorithm
     }
@@ -520,7 +555,7 @@ priv fn Transport.reply_kex(mut t: Transport, host_key: [u8], reply: [u8], secre
         ext.put_u8(MSG_EXT_INFO)?
         ext.put_u32(1u32)?
         ext.put_cstring("server-sig-algs")?
-        ext.put_cstring(SIG_ALGS)?
+        ext.put_cstring(if t.allowed.classical { SIG_ALGS_CLASSICAL } else { SIG_ALGS })?
         t.write(ext.ptr())?
     }
 }
@@ -531,7 +566,7 @@ priv fn Transport.on_kex_reply(mut t: Transport, mut body: bssh.SshBuf) needs { 
     let signature = body.get_string()?
     if body.len() != 0 { fail TransportErr.BadPacket }
     if host_key != t.trusted { fail TransportErr.HostKeyRejected }
-    let key = sshkey.Key.from_blob(host_key)?
+    let key = sshkey.Key.from_blob_with(host_key, t.allowed)?
     if std.bytes.of_str(key.type_name()) != t.host_alg { fail TransportErr.HostKeyRejected }
 
     let secret = kex_decapsulate(t.alg, t.ephemeral, reply)?

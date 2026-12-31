@@ -91,8 +91,14 @@ priv fn Connection.wrap(move transport: sshtransport.Transport) -> Connection {
 }
 
 /// A server that does not hold its private host keys: see `signature_request`.
+/// Post-quantum only.
 pub fn Connection.new_external(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
-    let made: Option<sshtransport.Transport> = try sshtransport.Transport.server_external(move host_keys)
+    Connection.new_external_with(move host_keys, sshkey.Algorithms {})?
+}
+
+/// The same with the algorithms in `allowed`, for host keys, key exchange and user keys.
+pub fn Connection.new_external_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+    let made: Option<sshtransport.Transport> = try sshtransport.Transport.server_external_with(move host_keys, allowed)
     match move made {
         .Some(transport) => Connection.wrap(move transport),
         .None => fail ConnErr.Transport,
@@ -115,8 +121,14 @@ pub fn Connection.sign_reply(mut c: Connection, signature: [u8]) needs { sshkey.
 }
 
 /// A server with one or more plain private host keys.
+/// Post-quantum only.
 pub fn Connection.new(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
-    let made: Option<sshtransport.Transport> = try sshtransport.Transport.server(move host_keys)
+    Connection.new_with(move host_keys, sshkey.Algorithms {})?
+}
+
+/// The same with the algorithms in `allowed`, for host keys, key exchange and user keys.
+pub fn Connection.new_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+    let made: Option<sshtransport.Transport> = try sshtransport.Transport.server_with(move host_keys, allowed)
     match move made {
         .Some(transport) => Connection.wrap(move transport),
         .None => fail ConnErr.Transport,
@@ -267,7 +279,7 @@ priv fn Connection.on_userauth(mut c: Connection, mut body: bssh.SshBuf) needs {
             let reply = bssh.SshBuf.new()
             let key: Vec<u8> = []
             let id = c.transport.session_id()
-            match check_public_key(c.auth, id, user, mut body, mut reply, mut key)? {
+            match check_public_key(c.auth, c.transport.allowed(), id, user, mut body, mut reply, mut key)? {
                 .Signed => {
                     c.auth.used_keys.push(key)
                     succeeded = .Some(.PublicKey)

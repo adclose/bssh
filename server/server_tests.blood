@@ -550,3 +550,28 @@ test "a signature that does not verify ends the connection" {
         }
     }
 }
+
+test "a classical user key logs in only when the server allows it" {
+    provide { sshkey.Ossl } {
+        let allowed = sshkey.Algorithms { classical: true }
+        let user = sshkey.Key.generate_with(.Ed25519, allowed)?
+        provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
+            for on in [false, true] {
+                let host = host_key()?
+                let keys: Vec<sshkey.Key> = []
+                keys.push(host.clone())
+                let s = Connection.new_with(move keys, sshkey.Algorithms { classical: on })?
+                let p = Peer { t: sshtransport.Transport.client(host.to_blob()?)?, s, got: [], failed: false }
+                pump(mut p)
+                userauth_service(mut p)?
+                publickey(mut p, "u", user, p.t.session_id())?
+                if on {
+                    let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
+                } else {
+                    let _ = failure(mut p)?
+                }
+                assert p.s.user().is_some() == on
+            }
+        }
+    }
+}

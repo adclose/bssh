@@ -1,7 +1,7 @@
 // Translated to Blood from OpenSSH's kex.c, kexgen.c, kexmlkem768x25519.c and
 // kexmlkem768ecdh.c (openssh-portable ff2488f5). Unofficial. The original notices are in NOTICES.
 //
-// The two ML-KEM-768 hybrids. There is no other key exchange.
+// The two ML-KEM-768 hybrids, and X25519 alone for peers without them, which is off by default.
 
 namespace sshtransport
 
@@ -9,12 +9,15 @@ namespace sshtransport
 pub enum KexAlg {
     Mlkem768X25519,
     Mlkem768Nistp256,
+    /// Classical: refused unless the transport was made with `Algorithms.classical`.
+    Curve25519,
 }
 
 pub fn KexAlg.name(a: KexAlg) -> str {
     match a {
         .Mlkem768X25519 => "mlkem768x25519-sha256",
         .Mlkem768Nistp256 => "mlkem768nistp256-sha256",
+        .Curve25519 => "curve25519-sha256",
     }
 }
 
@@ -25,7 +28,7 @@ const MLKEM_CT: u64 = 1088
 const HYBRID_SECRET: u64 = 2432
 
 priv fn KexAlg.ec_point(a: KexAlg) -> u64 {
-    match a { .Mlkem768X25519 => 32, .Mlkem768Nistp256 => 65 }
+    match a { .Mlkem768X25519 | .Curve25519 => 32, .Mlkem768Nistp256 => 65 }
 }
 
 /// The client's ephemeral secrets while it waits for the reply.
@@ -57,14 +60,14 @@ priv fn sha256(data: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr
 
 priv fn ec_generate(alg: KexAlg, mut secret: [u8], mut public: [u8]) needs { sshkey.Ossl } fails { TransportErr } {
     match alg {
-        .Mlkem768X25519 => crypto_ok(sshkey.Ossl.x25519_generate(mut secret, mut public))?,
+        .Mlkem768X25519 | .Curve25519 => crypto_ok(sshkey.Ossl.x25519_generate(mut secret, mut public))?,
         .Mlkem768Nistp256 => crypto_ok(sshkey.Ossl.p256_generate(mut secret, mut public))?,
     }
 }
 
 priv fn ec_shared(alg: KexAlg, secret: [u8], public: [u8], peer: [u8], mut out: [u8]) needs { sshkey.Ossl } fails { TransportErr } {
     match alg {
-        .Mlkem768X25519 => crypto_ok(sshkey.Ossl.x25519_shared(secret, peer, mut out))?,
+        .Mlkem768X25519 | .Curve25519 => crypto_ok(sshkey.Ossl.x25519_shared(secret, peer, mut out))?,
         .Mlkem768Nistp256 => crypto_ok(sshkey.Ossl.p256_shared(secret, public, peer, mut out))?,
     }
 }
@@ -83,8 +86,23 @@ priv fn combine(kem: [u8], ec: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { Tr
     out.ptr().to_vec()
 }
 
+/// `K` for X25519 alone, which is encoded as a number and not as a string (RFC 8731).
+priv fn classical_secret(ec: [u8]) -> Vec<u8> fails { bssh.SshErr } {
+    let out = bssh.SshBuf.new()
+    defer out.wipe()
+    out.put_bignum2_bytes(ec)?
+    out.ptr().to_vec()
+}
+
 /// The client's first message: ML-KEM public key, then the ECDH public key.
 priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Ossl } fails { TransportErr } {
+    if alg == .Curve25519 {
+        let ec_secret = zeros(32)
+        errdefer std.mem.volatile_zero(mut ec_secret)
+        let public = zeros(32)
+        ec_generate(alg, mut ec_secret, mut public)?
+        return Ephemeral { mlkem_seed: [], ec_secret, hybrid: [], public }
+    }
     // One operation for the X25519 hybrid, as the server does.
     if alg == .Mlkem768X25519 {
         let hybrid = zeros(HYBRID_SECRET)
@@ -108,6 +126,17 @@ priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Ossl } fails { Tran
 
 /// The server's half: returns its reply blob and the shared secret.
 priv fn kex_encapsulate(alg: KexAlg, client: [u8]) -> (Vec<u8>, Vec<u8>) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if alg == .Curve25519 {
+        if client.len != 32 { fail TransportErr.KexFailed }
+        let secret = zeros(32)
+        defer std.mem.volatile_zero(mut secret)
+        let public = zeros(32)
+        ec_generate(alg, mut secret, mut public)?
+        let ec = zeros(32)
+        defer std.mem.volatile_zero(mut ec)
+        ec_shared(alg, secret, public, client, mut ec)?
+        return (public, classical_secret(ec)?)
+    }
     if client.len != MLKEM_PK + alg.ec_point() { fail TransportErr.KexFailed }
     // One operation for the X25519 hybrid, which a FIPS provider allows where X25519 alone it does not.
     if alg == .Mlkem768X25519 {
@@ -134,6 +163,13 @@ priv fn kex_encapsulate(alg: KexAlg, client: [u8]) -> (Vec<u8>, Vec<u8>) needs {
 
 /// The client's half.
 priv fn kex_decapsulate(alg: KexAlg, e: Ephemeral, server: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+    if alg == .Curve25519 {
+        if server.len != 32 { fail TransportErr.KexFailed }
+        let ec = zeros(32)
+        defer std.mem.volatile_zero(mut ec)
+        ec_shared(alg, e.ec_secret, e.public, server, mut ec)?
+        return classical_secret(ec)?
+    }
     if server.len != MLKEM_CT + alg.ec_point() { fail TransportErr.KexFailed }
     if alg == .Mlkem768X25519 {
         let both = zeros(64)

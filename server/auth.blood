@@ -120,16 +120,16 @@ fn AuthState.advance(mut a: AuthState, m: Method) -> bool {
 priv enum KeyResult { Signed, Confirmed, No }
 
 /// `userauth_pubkey`. A query (no signature) is answered with PK_OK through `reply`.
-fn check_public_key(a: AuthState, session_id: [u8], user: [u8], mut body: bssh.SshBuf, mut reply: bssh.SshBuf, mut key_out: Vec<u8>) -> KeyResult needs { Auth, sshkey.Ossl } fails { bssh.SshErr } {
+fn check_public_key(a: AuthState, allowed: sshkey.Algorithms, session_id: [u8], user: [u8], mut body: bssh.SshBuf, mut reply: bssh.SshBuf, mut key_out: Vec<u8>) -> KeyResult needs { Auth, sshkey.Ossl } fails { bssh.SshErr } {
     let signed = body.get_u8()? != 0u8
     let algorithm = body.get_cstring()?
     let blob = body.get_string()?
     let signature: Vec<u8> = if signed { body.get_string()? } else { [] }
     if body.len() != 0 { fail bssh.SshErr.InvalidFormat }
 
-    let parsed: Option<sshkey.Key> = try sshkey.Key.from_blob(blob)
+    let parsed: Option<sshkey.Key> = try sshkey.Key.from_blob_with(blob, allowed)
     let .Some(key) = parsed else { return .No }
-    // Only plain keys of the two types, named as the request says.
+    // Only plain keys of an allowed type, named as the request says.
     if key.is_cert() || std.bytes.of_str(key.type_name()) != algorithm { return .No }
     for used in a.used_keys {
         if used == blob { return .No }
