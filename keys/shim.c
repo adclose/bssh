@@ -331,6 +331,7 @@ int bssh_mlkem_encaps(const unsigned char *pk, size_t pklen, unsigned char *ct, 
 
 #define HYBRID_PK (MLKEM_PK + 32)
 #define HYBRID_CT (MLKEM_CT + 32)
+#define HYBRID_SK (2400 + 32)
 
 /*
  * The server's side of mlkem768x25519 as one operation: the public value,
@@ -353,6 +354,43 @@ int bssh_mlkem768x25519_encaps(const unsigned char *pk, size_t pklen, unsigned c
         /* A low-order X25519 value fails here. */
         r = EVP_PKEY_encapsulate(c, ct, &cn, ss, &sn) == 1 && cn == ctlen && sn == sslen;
     }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(k);
+    return r;
+}
+
+/*
+ * The client's side, also as one operation and for the same reason. The private
+ * value is OpenSSL's: ML-KEM's followed by X25519's.
+ */
+int bssh_mlkem768x25519_generate(unsigned char *priv, size_t privlen, unsigned char *pub,
+    size_t publen) {
+    EVP_PKEY *k = NULL;
+    size_t sn = privlen, pn = publen;
+    int ok = privlen == HYBRID_SK && publen == HYBRID_PK && bssh_mix_physical() >= 0 &&
+        (k = EVP_PKEY_Q_keygen(NULL, NULL, "X25519MLKEM768")) != NULL &&
+        EVP_PKEY_get_raw_private_key(k, priv, &sn) == 1 && sn == privlen &&
+        EVP_PKEY_get_raw_public_key(k, pub, &pn) == 1 && pn == publen;
+    if (!ok) OPENSSL_cleanse(priv, privlen);
+    EVP_PKEY_free(k);
+    return ok ? 1 : -1;
+}
+
+/* Returns 0 if the peer's reply is not acceptable. */
+int bssh_mlkem768x25519_decaps(const unsigned char *priv, size_t privlen, const unsigned char *ct,
+    size_t ctlen, unsigned char *ss, size_t sslen) {
+    EVP_PKEY *k = NULL;
+    EVP_PKEY_CTX *c = NULL;
+    size_t sn = sslen;
+    int r = -1;
+    if (privlen != HYBRID_SK || ctlen != HYBRID_CT || sslen != 64) return -1;
+    k = EVP_PKEY_new_raw_private_key_ex(NULL, "X25519MLKEM768", NULL, priv, privlen);
+    c = k ? EVP_PKEY_CTX_new_from_pkey(NULL, k, NULL) : NULL;
+    if (c != NULL && EVP_PKEY_decapsulate_init(c, NULL) == 1) {
+        /* A low-order X25519 value fails here. */
+        r = EVP_PKEY_decapsulate(c, ss, &sn, ct, ctlen) == 1 && sn == sslen;
+    }
+    if (r != 1) OPENSSL_cleanse(ss, sslen);
     EVP_PKEY_CTX_free(c);
     EVP_PKEY_free(k);
     return r;

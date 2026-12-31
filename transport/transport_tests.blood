@@ -351,3 +351,19 @@ test "allowing classical algorithms still prefers a hybrid" {
         }
     }
 }
+
+test "both sides of each hybrid agree, and a low-order X25519 reply is refused" {
+    provide { sshkey.Ossl } {
+        for alg in [KexAlg.Mlkem768X25519, KexAlg.Mlkem768Nistp256] {
+            let e = kex_keypair(alg)?
+            let (reply, secret) = kex_encapsulate(alg, e.public.view_of())?
+            let mine = kex_decapsulate(alg, e, reply.view_of())?
+            assert mine.view_of() == secret.view_of()
+        }
+        let e = kex_keypair(.Mlkem768X25519)?
+        let (reply, _) = kex_encapsulate(.Mlkem768X25519, e.public.view_of())?
+        for i in 1088..1120u64 { reply[i] = 0u8 }
+        let r: Option<Vec<u8>> = try kex_decapsulate(.Mlkem768X25519, e, reply.view_of())
+        assert r.is_none()
+    }
+}

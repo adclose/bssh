@@ -77,3 +77,6 @@ outside the connection, and `Auth.accept`. `Auth` implementations must add `acce
 Stage 6 begun 2026-12-31: `Algorithms`, `ssh-ed25519` and `curve25519-sha256`. `blood test` (94 tests
 in all), `check` and `lint` pass on Linux arm64. `KeyType` and `KexAlg` have a new case each, which
 breaks an exhaustive `match` on them. A client now asks only for the type of the host key it trusts.
+
+Fixed 2026-12-31: under FIPS the client failed on `mlkem768x25519-sha256`, because it did X25519 on
+its own. Both sides now do the hybrid as one operation. Nothing changes on the wire.

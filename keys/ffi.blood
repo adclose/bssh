@@ -22,6 +22,8 @@ extern service Ossl {
     fn mlkem_encaps(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem_encaps"
     fn mlkem_decaps(seed: [u8], ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem_decaps"
     fn mlkem768x25519_encaps(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem768x25519_encaps"
+    fn mlkem768x25519_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_mlkem768x25519_generate"
+    fn mlkem768x25519_decaps(sk: [u8], ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem768x25519_decaps"
     fn x25519_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_x25519_generate"
     fn x25519_shared(sk: [u8], peer: [u8], mut out: [u8]) -> i32 = "bssh_x25519_shared"
     fn p256_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_p256_generate"
