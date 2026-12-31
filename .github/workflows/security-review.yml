@@ -36,13 +36,13 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: sh ci/ai-review.sh ci/prompts/security-review.md anthropic/claude-opus-5.6 "$BASE" "$RUNNER_TEMP/review.md"
+        run: sh ci/ai-review.sh ci/prompts/security-review.md deepseek/deepseek-v4.1-flash-1214:tee "$BASE" "$RUNNER_TEMP/review.md"
       - name: Post the review
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           # Keep it under GitHub's size limit, and notify nobody the model happens to name.
-          { echo "_Security review by OpenCode (anthropic/claude-opus-5.6). Automated; check before acting._"; echo
+          { echo "_Security review by OpenCode (deepseek/deepseek-v4.1-flash-1214:tee). Automated; check before acting._"; echo
             grep -v '^REVIEW-COMPLETE' "$RUNNER_TEMP/review.md" | sed 's/@/@<!-- -->/g' | head -c 60000; } > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
