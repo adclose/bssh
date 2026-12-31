@@ -172,6 +172,9 @@ memory, and it cannot cover copies made by the compiler, OpenSSL's own allocatio
 - Linux again with the FIPS provider (3.5.4, built from source) as the only algorithm provider.
   That shows the code runs on approved algorithms; it is **not** a validated FIPS configuration.
   `bcrypt_pbkdf`, used for passphrase files, is not an approved algorithm and runs outside the module.
+- On 2026-12-31, with the FIPS provider 3.5.9 enforced (`fips=yes`): all 88 tests on macOS arm64
+  (OpenSSL 4.1.1) and Linux arm64 (OpenSSL 3.5.10), and OpenSSH interoperability in both directions
+  on macOS. Self-built provider, so again **not** a validated configuration.
 - Not tested: x86-64, Windows.
 
 ### Limits

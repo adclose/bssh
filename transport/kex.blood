@@ -21,6 +21,8 @@ pub fn KexAlg.name(a: KexAlg) -> str {
 const MLKEM_SEED: u64 = 64
 const MLKEM_PK: u64 = 1184
 const MLKEM_CT: u64 = 1088
+/// OpenSSL's private value for X25519MLKEM768.
+const HYBRID_SECRET: u64 = 2432
 
 priv fn KexAlg.ec_point(a: KexAlg) -> u64 {
     match a { .Mlkem768X25519 => 32, .Mlkem768Nistp256 => 65 }
@@ -30,14 +32,17 @@ priv fn KexAlg.ec_point(a: KexAlg) -> u64 {
 struct Ephemeral {
     priv mlkem_seed: Vec<u8>,
     priv ec_secret: Vec<u8>,
+    /// The X25519 hybrid's one private value, in place of the two above.
+    priv hybrid: Vec<u8>,
     priv public: Vec<u8>,
 }
 
-fn Ephemeral.none() -> Ephemeral { Ephemeral { mlkem_seed: [], ec_secret: [], public: [] } }
+fn Ephemeral.none() -> Ephemeral { Ephemeral { mlkem_seed: [], ec_secret: [], hybrid: [], public: [] } }
 
 fn Ephemeral.wipe(mut e: Ephemeral) {
     std.mem.volatile_zero(mut e.mlkem_seed)
     std.mem.volatile_zero(mut e.ec_secret)
+    std.mem.volatile_zero(mut e.hybrid)
 }
 
 priv fn append(mut to: Vec<u8>, from: [u8]) {
@@ -80,6 +85,14 @@ priv fn combine(kem: [u8], ec: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { Tr
 
 /// The client's first message: ML-KEM public key, then the ECDH public key.
 priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Ossl } fails { TransportErr } {
+    // One operation for the X25519 hybrid, as the server does.
+    if alg == .Mlkem768X25519 {
+        let hybrid = zeros(HYBRID_SECRET)
+        errdefer std.mem.volatile_zero(mut hybrid)
+        let public = zeros(MLKEM_PK + 32)
+        crypto_ok(sshkey.Ossl.mlkem768x25519_generate(mut hybrid, mut public))?
+        return Ephemeral { mlkem_seed: [], ec_secret: [], hybrid, public }
+    }
     let mlkem_seed = zeros(MLKEM_SEED)
     errdefer std.mem.volatile_zero(mut mlkem_seed)
     crypto_ok(sshkey.Ossl.random(mut mlkem_seed))?
@@ -90,7 +103,7 @@ priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Ossl } fails { Tran
     let ec_public = zeros(alg.ec_point())
     ec_generate(alg, mut ec_secret, mut ec_public)?
     append(mut public, ec_public)
-    Ephemeral { mlkem_seed, ec_secret, public }
+    Ephemeral { mlkem_seed, ec_secret, hybrid: [], public }
 }
 
 /// The server's half: returns its reply blob and the shared secret.
@@ -122,6 +135,12 @@ priv fn kex_encapsulate(alg: KexAlg, client: [u8]) -> (Vec<u8>, Vec<u8>) needs {
 /// The client's half.
 priv fn kex_decapsulate(alg: KexAlg, e: Ephemeral, server: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
     if server.len != MLKEM_CT + alg.ec_point() { fail TransportErr.KexFailed }
+    if alg == .Mlkem768X25519 {
+        let both = zeros(64)
+        defer std.mem.volatile_zero(mut both)
+        crypto_ok(sshkey.Ossl.mlkem768x25519_decaps(e.hybrid, server, mut both))?
+        return combine(both[0..32], both[32..64])?
+    }
     let kem = zeros(32)
     defer std.mem.volatile_zero(mut kem)
     crypto_ok(sshkey.Ossl.mlkem_decaps(e.mlkem_seed, server[0..MLKEM_CT], mut kem))?
