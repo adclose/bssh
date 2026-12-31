@@ -59,3 +59,6 @@ Linux run.
 
 0.6.0 adds what a privilege-separated server needs, after OpenSSH's `monitor.c`: a host key held
 outside the connection, and `Auth.accept`. `Auth` implementations must add `accept`, returning true.
+
+Fixed 2026-12-31: under FIPS the client failed on `mlkem768x25519-sha256`, because it did X25519 on
+its own. Both sides now do the hybrid as one operation. Nothing changes on the wire.
