@@ -83,6 +83,11 @@ scans the C. Claude posts a code review, and a security review when code or CI f
 two need the `ANTHROPIC_API_KEY` repository secret, do not run for forks, and only comment: they do
 not replace review by a person.
 
+`FIPS verification` also runs daily. It checks that certificate #5586 is still Active on NIST's site
+and that its security policy names the version built here, then builds that version as the policy
+says on Debian 12 x86-64, a tested operating environment, and runs the tests there. This is **not** a
+FIPS validation of this library, and hosted runners are not the tested hardware.
+
 ## Transport
 
 ```
