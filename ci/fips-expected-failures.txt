@@ -1,0 +1,2 @@
+# Forces curve25519-sha256. FIPS refuses X25519 on its own, so it cannot pass.
+sshtransport.classical host keys and key exchange work when both ends allow them
