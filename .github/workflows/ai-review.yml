@@ -24,17 +24,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0, ref: "${{ github.event.pull_request.head.sha }}" }
       - run: npm install -g --no-audit --no-fund opencode-ai@1.19.6
+      # The script, prompts and comment filter come from the base branch, so that a pull request
+      # cannot change what runs next to the key and the token.
+      - name: Take the review tools from the base branch
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir "$RUNNER_TEMP/trusted"
+          git ls-tree --name-only "$BASE" ci/ai-review.sh | grep -q . || { echo "::error::The base branch has no review script yet. Reviews start once it is merged."; exit 1; }
+          git archive "$BASE" ci | tar -x -C "$RUNNER_TEMP/trusted"
       - name: Review
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: sh ci/ai-review.sh ci/prompts/code-review.md deepseek/deepseek-v4.1-flash-1214:tee "$BASE" "$RUNNER_TEMP/review.md"
+        run: sh "$RUNNER_TEMP/trusted/ci/ai-review.sh" "$RUNNER_TEMP/trusted/ci/prompts/code-review.md" deepseek/deepseek-v4.1-flash-1214:tee "$BASE" "$RUNNER_TEMP/review.md"
       - name: Post the review
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          # Keep it under GitHub's size limit, and notify nobody the model happens to name.
-          { echo "_Code review by OpenCode (deepseek/deepseek-v4.1-flash-1214:tee). Automated; check before acting._"; echo
-            grep -v '^REVIEW-COMPLETE' "$RUNNER_TEMP/review.md" | sed 's/@/@<!-- -->/g' | head -c 60000; } > "$RUNNER_TEMP/comment.md"
+          python3 -I "$RUNNER_TEMP/trusted/ci/review-comment.py" \
+            "Code review by OpenCode (deepseek/deepseek-v4.1-flash-1214:tee). Automated; check before acting." \
+            "$RUNNER_TEMP/review.md" > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"

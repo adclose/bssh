@@ -34,7 +34,7 @@ jobs:
         with: { persist-credentials: false }
       - name: Install Blood
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          sh ci/install-blood.sh "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood test
       - run: blood check
@@ -51,7 +51,7 @@ jobs:
       - run: brew install openssl
       - name: Install Blood
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          sh ci/install-blood.sh "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood test
       - run: blood check
@@ -75,6 +75,6 @@ jobs:
       - run: sh ci/fips-setup.sh /opt/fips
       - name: Install Blood
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          sh ci/install-blood.sh "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: sh ci/fips-test.sh /opt/fips/openssl.cnf
