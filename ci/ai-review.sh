@@ -19,7 +19,7 @@ trap 'rm -rf "$work" "$home"' EXIT
 git archive HEAD | tar -x -C "$work"
 find "$work" -type l -delete
 find "$work" \( -name opencode.json -o -name opencode.jsonc -o -name .opencode -o -name AGENTS.md -o -name CLAUDE.md \) -prune -exec rm -rf {} +
-git diff --no-ext-diff "$base...HEAD" >"$work/pr.diff"
+git diff --no-ext-diff --no-textconv --text "$base...HEAD" >"$work/pr.diff"
 [ -s "$work/pr.diff" ] || fail "the diff is empty"
 
 export HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache"
