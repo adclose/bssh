@@ -1,6 +1,6 @@
 name: AI code review
 
-# OpenCode, with models reached through OpenRouter. It comments and does not block a merge.
+# OpenCode, with models reached through OpenRouter. It comments. It is a required check, which shows it ran, not that it approved.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
