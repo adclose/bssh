@@ -80,7 +80,7 @@ let k = sshkey.Key.from_line_with(line, allowed)?
 Every pull request is built and tested on Linux (x86-64, arm64) and macOS, and again with a FIPS
 provider enforced (`ci/fips-test.sh`; a self-built provider, not a validated configuration). CodeQL
 scans the C. Claude posts a code review, and a security review when code or CI files change. Those
-two need the `ANTHROPIC_API_KEY` repository secret, do not run for forks, and only comment: they do
+two call Claude through OpenRouter, need the `OPENROUTER_API_KEY` repository secret, do not run for forks, and only comment: they do
 not replace review by a person.
 
 `FIPS verification` also runs daily. It checks that certificate #5586 is still Active on NIST's site
