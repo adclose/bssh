@@ -65,7 +65,7 @@ test "a peer that stops reading does not hold a write" {
         // Far more than the socket buffers hold.
         let much = std.bytes.Bytes.zeroed(67108864u64)
         let started = std.sys.Clock.now()
-        assert !send(server, much.view_of(), 1u64)
+        assert !send(server, much.view_of(), deadline(started, 1u64))
         let spent = std.sys.Clock.now() - started
         assert spent >= 900_000_000u64 && spent < 10_000_000_000u64
     }

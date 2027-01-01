@@ -29,9 +29,22 @@ const FOREVER: u64 = 2147483647
 
 priv fn seconds(limit: u64) -> u64 { if limit == 0 { FOREVER } else { std.num.min(limit, FOREVER) } }
 
-/// Writes all of `bytes` within `wait` seconds. A peer that stops reading must not hold the
+const SECOND: u64 = 1000000000
+
+/// The clock reading, in nanoseconds, `limit` seconds after `from`.
+priv fn deadline(from: u64, limit: u64) -> u64 { from + seconds(limit) * SECOND }
+
+/// Whole seconds still to go, rounded up; 0 once the deadline has passed.
+priv fn left(until: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= until { 0 } else { (until - now + SECOND - 1) / SECOND }
+}
+
+/// Writes all of `bytes` before `until`. A peer that stops reading must not hold the
 /// connection for ever, so the write runs in its own task and is cancelled when the time is up.
-priv fn send(fd: std.os.Fd, bytes: [u8], wait: u64) -> bool needs { std.sys.Net, std.tasks.Tasks } {
+priv fn send(fd: std.os.Fd, bytes: [u8], until: u64) -> bool needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let wait = left(until)
+    if wait == 0 { return false }
     let sent: Result<(), std.sys.IoError> = try {
         try {
             with_timeout(std.time.seconds(wait.to_i64())) { std.sys.Net.send(fd, bytes)? }
@@ -45,14 +58,14 @@ priv fn send(fd: std.os.Fd, bytes: [u8], wait: u64) -> bool needs { std.sys.Net,
 
 /// Sends everything the connection has to say, until `feed([])` adds nothing. A reason to stop, if
 /// there is one.
-priv fn flush(fd: std.os.Fd, mut c: sshserver.Connection, wait: u64) -> Option<End> needs { std.sys.Net, std.tasks.Tasks, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
+priv fn flush(fd: std.os.Fd, mut c: sshserver.Connection, until: u64) -> Option<End> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
     while true {
         let out = c.take_output()
         if out.len() == 0 { break }
-        if !send(fd, out.view_of(), wait) { return .Some(.Network) }
+        if !send(fd, out.view_of(), until) { return .Some(.Network) }
         if !feed(mut c, []) {
             // Tell the peer why, if it is still listening.
-            let _ = send(fd, c.take_output().view_of(), wait)
+            let _ = send(fd, c.take_output().view_of(), until)
             return .Some(.Protocol)
         }
     }
@@ -76,18 +89,14 @@ pub fn pump(fd: std.os.Fd, mut c: sshserver.Connection, limits: Limits)
     -> End needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
     let started = std.sys.Clock.now()
     while true {
-        // Before login the clock runs from the start of the connection, so sending a little at a
-        // time does not hold it open. After login it runs from the last bytes received.
+        // Before login there is one deadline, from the start of the connection, so sending or reading
+        // a little at a time does not hold it open. After login it is counted from the last bytes
+        // received, and covers answering them.
         let login = c.user().is_none()
-        let wait = if login {
-            let spent = (std.sys.Clock.now() - started) / 1_000_000_000u64
-            let grace = seconds(limits.login_grace)
-            if spent >= grace { return .LoginTimedOut }
-            grace - spent
-        } else {
-            seconds(limits.idle)
-        }
-        if flush(fd, mut c, wait) is .Some(end) { return end }
+        let until = deadline(if login { started } else { std.sys.Clock.now() }, if login { limits.login_grace } else { limits.idle })
+        if flush(fd, mut c, until) is .Some(end) { return end }
+        let wait = left(until)
+        if wait == 0 { return if login { .LoginTimedOut } else { .Idle } }
 
         // The read runs in its own task, so that it can be cancelled when the time is up.
         let got: Result<std.bytes.Bytes, std.sys.IoError> = try {
@@ -101,14 +110,15 @@ pub fn pump(fd: std.os.Fd, mut c: sshserver.Connection, limits: Limits)
         let buf = try { got? } catch { std.sys.IoError { .. } => return .Network }
         if buf.len() == 0 { return .Closed }
         if !feed(mut c, buf.view_of()) {
-            let _ = send(fd, c.take_output().view_of(), wait)
+            let _ = send(fd, c.take_output().view_of(), until)
             return .Protocol
         }
     }
     .Closed
 }
 
-/// Counts connections, as `MaxStartups` does, so a flood cannot take every resource.
+/// Caps how many connections are open at once, logged in or not, so a flood cannot take every
+/// resource. Not `MaxStartups`, which counts only those still logging in.
 pub struct Gate {
     priv open: std.sync.Atomic<u64>,
     priv most: u64,
