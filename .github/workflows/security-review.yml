@@ -23,10 +23,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0, ref: "${{ github.event.pull_request.head.sha }}" }
+      # Outside the checkout, so that npm reads no configuration from the pull request.
+      # Nothing but text files: no model call, so nothing runs next to the key.
+      - name: Look for code or CI changes
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=$(git -c core.quotePath=true diff --no-renames --name-only "$BASE...HEAD")
+          if printf '%s\n' "$files" | grep -qvE '(\.md|(^|/)(LICEN[CS]E|NOTICES))$'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Only documentation changed: there is nothing for a security review."
+          fi
       - run: npm install -g --no-audit --no-fund opencode-ai@1.19.6
+        if: steps.changes.outputs.code == 'true'
+        working-directory: ${{ runner.temp }}
       # The script, prompts and comment filter come from the base branch, so that a pull request
       # cannot change what runs next to the key and the token.
       - name: Take the review tools from the base branch
+        if: steps.changes.outputs.code == 'true'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -34,11 +51,13 @@ jobs:
           git ls-tree --name-only "$BASE" ci/ai-review.sh | grep -q . || { echo "::error::The base branch has no review script yet. Reviews start once it is merged."; exit 1; }
           git archive "$BASE" ci | tar -x -C "$RUNNER_TEMP/trusted"
       - name: Review
+        if: steps.changes.outputs.code == 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           BASE: ${{ github.event.pull_request.base.sha }}
         run: sh "$RUNNER_TEMP/trusted/ci/ai-review.sh" "$RUNNER_TEMP/trusted/ci/prompts/security-review.md" deepseek/deepseek-v4.1-flash-1214:tee "$BASE" "$RUNNER_TEMP/review.md"
       - name: Post the review
+        if: steps.changes.outputs.code == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}

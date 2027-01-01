@@ -152,3 +152,56 @@ test "splitting the input works for SHA-224 and SHA-384 too" {
         assert hex(b.finish()) == "060eb8e1c01cc6c6c8c03fcb7898155f2b836fb97c9d331a7a296a1a209aac9d261b2b268c4ba3c7299a3dd12b5bf81f"
     }
 }
+
+test "sha224 of every length up to 300 matches" {
+    let all: Vec<u8> = []
+    for n in 0..=300u64 {
+        for x in sha224(message(n).view_of()).view_of() { all.push(x) }
+    }
+    assert hex(sha224(all.view_of())) == "f252448ce58b2e6bc5830f40096dba37ddf2d5fd4b0683f417802367"
+}
+
+test "sha256 of every length up to 300 matches" {
+    let all: Vec<u8> = []
+    for n in 0..=300u64 {
+        for x in sha256(message(n).view_of()).view_of() { all.push(x) }
+    }
+    assert hex(sha256(all.view_of())) == "7d917fbd2cf49ddff9ad0a8706bba32d204e92e71d2e369c5a03d6af29278c9f"
+}
+
+test "sha384 of every length up to 300 matches" {
+    let all: Vec<u8> = []
+    for n in 0..=300u64 {
+        for x in sha384(message(n).view_of()).view_of() { all.push(x) }
+    }
+    assert hex(sha384(all.view_of())) == "efec719c84acba157f057b3a8be4ab46d8d39b7f85dca15c051420621873dcdbf6b165d5061f55337fce615e1957e330"
+}
+
+test "sha512 of every length up to 300 matches" {
+    let all: Vec<u8> = []
+    for n in 0..=300u64 {
+        for x in sha512(message(n).view_of()).view_of() { all.push(x) }
+    }
+    assert hex(sha512(all.view_of())) == "404431b1c0eac12729b20176c61b0e1c561b6b20d2ecbb7ee1126c361943d724d7c0814a8daf5c3a2a7d3e431a0aaf58c12f96d8c3370582b777fd375c3c972f"
+}
+
+test "empty updates, one byte at a time and uneven chunks give the same digest" {
+    let data = message(1000)
+    for step in [1u64, 7, 63, 64, 65, 127, 128, 129, 999, 1000] {
+        let a = Sha256.new()
+        let b = Sha512.new()
+        a.update(data.view_of()[0..0])
+        b.update(data.view_of()[0..0])
+        let at = 0u64
+        while at < 1000 {
+            let end = std.num.min(at + step, 1000u64)
+            a.update(data.view_of()[at..end])
+            a.update(data.view_of()[end..end])
+            b.update(data.view_of()[at..end])
+            b.update(data.view_of()[end..end])
+            at = end
+        }
+        assert hex(a.finish()) == "1e9bc38cbf860b9ec31918b065f9b52476c549a782e0e7990bed8ce3868d2371"
+        assert hex(b.finish()) == "00e36fccf193e59697a92b5ab24666ce6326d7fa16bf10832d0991ddc591112e9dfa6a636950ed9c4d67344a760654c2ff7785e1d60094d651038735b5dccabd"
+    }
+}

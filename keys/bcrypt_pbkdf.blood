@@ -70,7 +70,9 @@
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-// Blowfish indexes its tables with secret bytes, here as in the original.
+// Blowfish indexes its tables with secret bytes, here as in the original: it is how the cipher works,
+// and reading the whole table each time would make the derivation unusably slow. SHA-512 is
+// libcrypto's, so that it runs in the FIPS module when one is enforced.
 
 namespace sshkey
 
@@ -301,17 +303,19 @@ priv fn bcrypt_hash(sha2pass: [u8], sha2salt: [u8], mut out: [u8; 32]) requires 
     std.mem.volatile_zero_slice(mut state.s[0..1024])
 }
 
-/// Fills `key` from the passphrase and salt. Fails, leaving `key` alone, on an empty input,
-/// no rounds, or more than 1024 bytes of key.
-priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) fails { KeyErr } {
+/// Fills `key` from the passphrase and salt. An empty input, no rounds, or more than 1024 bytes of
+/// key fails, and `key` is then filled with random bytes, as the original does, so that a caller
+/// who ignores the failure does not get a known key.
+priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) needs { Ossl } fails { KeyErr } {
     if rounds == 0u32 || pass.len == 0 || salt.len == 0 || salt.len > 1 << 20 || key.len == 0 || key.len > 1024 {
+        ok(Ossl.random(mut key))?
         fail KeyErr.CryptoError
     }
     let size = key.len
     let stride = (size + 31) / 32
     let amt = (size + stride - 1) / stride
 
-    let sha2pass = bsha2.sha512(pass)
+    let sha2pass = sha(512, pass)?
     defer std.mem.volatile_zero(mut sha2pass)
     let countsalt = salt.to_vec()
     for _ in 0..4u64 { countsalt.push(0u8) }
@@ -325,12 +329,12 @@ priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) fails {
         for i in 0..4u64 { countsalt[salt.len + i] = (count >> (24 - i * 8)).to_u8() }
 
         // First round: the salt is the salt. After it, the salt is the previous output.
-        let sha2salt = bsha2.sha512(countsalt.view_of())
+        let sha2salt = sha(512, countsalt.view_of())?
         bcrypt_hash(sha2pass.view_of(), sha2salt.view_of(), mut tmp)
         for j in 0..32u64 { block[j] = tmp[j] }
         for _ in 1..rounds.to_u64() {
             std.mem.volatile_zero(mut sha2salt)
-            sha2salt = bsha2.sha512(tmp[0..32])
+            sha2salt = sha(512, tmp[0..32])?
             bcrypt_hash(sha2pass.view_of(), sha2salt.view_of(), mut tmp)
             for j in 0..32u64 { block[j] = block[j] ^ tmp[j] }
         }

@@ -1,8 +1,9 @@
 // Expected keys were produced by the C this replaces: OpenSSH's bcrypt_pbkdf.c over OpenSSL's SHA-512.
+// Tests call through `provide { Ossl }` for SHA-512 and random bytes.
 
 namespace sshkey
 
-priv fn derived_hex(pass: Vec<u8>, salt: Vec<u8>, rounds: u32, n: u64) -> str fails { KeyErr } {
+priv fn derived_hex(pass: Vec<u8>, salt: Vec<u8>, rounds: u32, n: u64) -> str needs { Ossl } fails { KeyErr } {
     let key: Vec<u8> = Vec.filled(n, 0u8)
     bcrypt_pbkdf(pass.view_of(), salt.view_of(), rounds, mut key)?
     let digits = "0123456789abcdef"
@@ -15,34 +16,62 @@ priv fn derived_hex(pass: Vec<u8>, salt: Vec<u8>, rounds: u32, n: u64) -> str fa
 }
 
 test "bcrypt_pbkdf gives the keys the C gave" {
-    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 4u32, 32)? == "5bbf0cc293587f1c3635555c27796598d47e579071bf427e9d8fbe842aba34d9"
-    assert derived_hex(std.bytes.of_str("password"), [0u8], 4u32, 16)? == "c12b566235eee04c212598970a579a67"
-    assert derived_hex([0u8], std.bytes.of_str("salt"), 4u32, 16)? == "6051be18c2f4f82cbf0efee5471b4bb9"
-    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 1)? == "7a"
-    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 2u32, 44)? == "7578cf09f03644188b58dd336812168396e59d5dc35b5af7c6c3c90f520caf33dadc94033068763458bbc95f"
-    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 3u32, 48)? == "cc1db52f08dc020975ff3593a9dd6287f5d391edd43aa725eeb6a0d58f11e1c65ea1e012b69180504494b159a7c8b2c5"
-    assert derived_hex(std.bytes.of_str("correct horse battery staple"), std.bytes.of_str("0123456789abcdef"), 2u32, 100)? == "4326570b18452b62c8519b193f24d460c1e8c60d0e37467e9b7b138b1d5822cf4df880d0ec67caa9663bc3d82ffa2f6ebeaebc69340d2353dea4edc2142cb5782cd96a6750c91f76a6d7ba709c6f0db16aebb5b715014c15fb80f45d64cf2637ac9a4fe9"
+    provide { Ossl } {
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 4u32, 32)? == "5bbf0cc293587f1c3635555c27796598d47e579071bf427e9d8fbe842aba34d9"
+        assert derived_hex(std.bytes.of_str("password"), [0u8], 4u32, 16)? == "c12b566235eee04c212598970a579a67"
+        assert derived_hex([0u8], std.bytes.of_str("salt"), 4u32, 16)? == "6051be18c2f4f82cbf0efee5471b4bb9"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 1)? == "7a"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 2u32, 44)? == "7578cf09f03644188b58dd336812168396e59d5dc35b5af7c6c3c90f520caf33dadc94033068763458bbc95f"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 3u32, 48)? == "cc1db52f08dc020975ff3593a9dd6287f5d391edd43aa725eeb6a0d58f11e1c65ea1e012b69180504494b159a7c8b2c5"
+        assert derived_hex(std.bytes.of_str("correct horse battery staple"), std.bytes.of_str("0123456789abcdef"), 2u32, 100)? == "4326570b18452b62c8519b193f24d460c1e8c60d0e37467e9b7b138b1d5822cf4df880d0ec67caa9663bc3d82ffa2f6ebeaebc69340d2353dea4edc2142cb5782cd96a6750c91f76a6d7ba709c6f0db16aebb5b715014c15fb80f45d64cf2637ac9a4fe9"
+    }
 }
 
 test "a key length that ends a block early, and a passphrase longer than one SHA-512 block" {
-    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 2u32, 67)? == "75783dcf09aff036554418eb8b58eddd337168124416834a96e5069d5ddec35ba65af7a5c6c33fc90fda520cb0af3354dadc7c9403453068f67634f858bbcec95f6d8e"
-    let long: Vec<u8> = Vec.filled(200, 120u8)
-    assert derived_hex(long, std.bytes.of_str("salt"), 2u32, 48)? == "584ff71654893db4439af19e5ebc2fe6834e8e761a335e4f57e7c88edd6844400403740a425175b2ae6c47ad99ce3af9"
+    provide { Ossl } {
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 2u32, 67)? == "75783dcf09aff036554418eb8b58eddd337168124416834a96e5069d5ddec35ba65af7a5c6c33fc90fda520cb0af3354dadc7c9403453068f67634f858bbcec95f6d8e"
+        let long: Vec<u8> = Vec.filled(200, 120u8)
+        assert derived_hex(long, std.bytes.of_str("salt"), 2u32, 48)? == "584ff71654893db4439af19e5ebc2fe6834e8e761a335e4f57e7c88edd6844400403740a425175b2ae6c47ad99ce3af9"
+    }
 }
 
-priv fn kdf_refused(pass: u64, salt: u64, rounds: u32, n: u64) -> bool {
+/// Whether the input is refused and the key, if any, no longer holds what it did.
+priv fn kdf_refused(pass: u64, salt: u64, rounds: u32, n: u64) -> bool needs { Ossl } {
     let p: Vec<u8> = Vec.filled(pass, 1u8)
     let s: Vec<u8> = Vec.filled(salt, 1u8)
-    let key: Vec<u8> = Vec.filled(n, 7u8)
+    let key: Vec<u8> = Vec.filled(n, 0u8)
     let failed = try { bcrypt_pbkdf(p.view_of(), s.view_of(), rounds, mut key)? }.is_err()
-    failed && key == Vec.filled(n, 7u8)
+    // A short key could come out all zeros by chance; these are all 16 bytes or more, or empty.
+    failed && (n == 0 || key != Vec.filled(n, 0u8))
 }
 
-test "bcrypt_pbkdf refuses empty or oversized input and leaves the key alone" {
-    assert kdf_refused(1, 1, 0u32, 16)
-    assert kdf_refused(0, 1, 1u32, 16)
-    assert kdf_refused(1, 0, 1u32, 16)
-    assert kdf_refused(1, 1, 1u32, 0)
-    assert kdf_refused(1, 1, 1u32, 1025)
-    assert kdf_refused(1, (1 << 20) + 1, 1u32, 16)
+test "bcrypt_pbkdf refuses empty or oversized input and overwrites the key" {
+    provide { Ossl } {
+        assert kdf_refused(1, 1, 0u32, 16)
+        assert kdf_refused(0, 1, 1u32, 16)
+        assert kdf_refused(1, 0, 1u32, 16)
+        assert kdf_refused(1, 1, 1u32, 0)
+        assert kdf_refused(1, 1, 1u32, 1025)
+        assert kdf_refused(1, (1 << 20) + 1, 1u32, 16)
+    }
+}
+
+test "key lengths around the 32-byte block, up to the largest allowed" {
+    provide { Ossl } {
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 31)? == "7af41469e52860da49debfaa6a4e12a2cb857b907b2bb20d2902a9ccd424ad"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 32)? == "7af41469e52860da49debfaa6a4e12a2cb857b907b2bb20d2902a9ccd424adb1"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 33)? == "7aecf4a3148069a4e52b28a060c4da05492ede72bf0caa4f6a2a4e5f1252a24ccb"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 63)? == "7aecf4a3148069a4e52b28a060c4da05492ede72bf0caa4f6a2a4e5f1252a24ccb8a85077baa90b67b3a2bd1b2bb0d1c29350204a9f9cc8fd44224c8ad77b1"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 64)? == "7aecf4a3148069a4e52b28a060c4da05492ede72bf0caa4f6a2a4e5f1252a24ccb8a85077baa90b67b3a2bd1b2bb0d1c29350204a9f9cc8fd44224c8ad77b179"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 65)? == "7aec9bf4a38f14806969a4c2e52b4628a0d060c49dda058b492eddde724dbf0c02aa4f446a2ae04e5f8a125294a24cd8cb8a6b8507597baa8090b65a7b3ad92bd1"
+        assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 1024)? == "7aec9b2bb1f02e7008e54e8542e5f26ebd49cc2380dd664c8bbcfd087cf6031ef4a38f915c564ad45b0bb7c17924e3b75bedf0db8e72cc6c5483dd634f081192148069088d85f93b8ecf709520b5c4dfc37a3997425e5eb1823705756c0659fa69a4c2eecb8f3f4d22d47cce6b7cda19a8f094a623dd12873cd1bd46fcfeadd6e52b463a47c88c7267bad9168524de19d452c8392e5663e3d42eb79b33e4383a28a0d00bd747b44fc22f10e45ea4bb7862b955c72cb98cdf1ff8175d1166d01760c49da544e0cdcb49b8818eddf7d9b2f8010e435475aee3e4ede58ae81d2361da058bb31fc8b4b61e4003f5d15f52debecedbe0a1440625ba5396eb750f7b7f492eddacce542f436572d6926fb69a3dc0647384cc49cc774ee866d8564d2d99de724d0db6afaca50cac5bd8709b4e9d0dedb0a7614d6664b3bbd1dc824e1257bf0c02b9289085e0c0ec26d82ab637e63d64499227964ddc7c476d231884deb7aa4f44776ceb0abd910972c85f40ec79d786c3ab1902077a1ff264fc14cc9f856a2ae0b6f8d331b32928e5645669221e8ee24592f9f5de95b9f9ffa3499d30684e5f8a377de163092cb8e63fa743312fa2eee4e571fe6eab6da30480f6c4d6741252940aae725870f8b8327ac2d9478b3e3c6c83ae905085cefa2ddf91716278a24cd82ef11bf049530baba24bf2537ef288d7bd7cf1bcaa1eda86d701be6279cb8a6b39150ba1650ccedbc212af5c554063b25c4189ec8c97e0871633191db88507592f5ef7238a5e4da3596ebaf2832406c38c7b258cd28f492a0ac57e65e07baa80611ed5540b512982e55736c6bb0db2d0bc595a74aad685477be61d6dee90b65a6edf42f9aadffedc903c5c1cf19ac49971a25d69f8628e41ddb0b4f9057b3ad95ab6c3c1d80dc10798a4beabca55ccbf0ef6ab2594562398d1ef25e0372bd176094a01c8df55e5bac2880015c0bf227f762f67f4777a61f1245b973583b2bb1e2fc28f025831408fe3104cfb37a44c9d40253bd2648309b0bdac3fd95f0d1cce21828d86fb442b82e385c7831f09f963ec90b9a9e449f821fec762fc272935d8af608b7fc796a3baa92b89ce827b2575349fb9ea6fe0feb64ad5a30e32020417052e8120f0a191b48d7728abb698c07ba48a230e575a0c432a7efe9152a9f92cd351459dc5a3bf6cb4555fcfb32bd5d40f839ad1199fe0112c4dbee577cc8ff9998cd753f22c859f7b2eed99d7d64ece1d42027c735ef7f4110eb1eba8d44299693a766f9335e1f9db348a7708a23d9ab017948414bb4633e221278f7424c82e98b63a445c94cc6cb7d5245cddc0bca63aff2979d5f6c8de8c5cbcae6bad77343387ddd65df94a935e4904171b32fbe9ba03b82f646d9248bec1e38b64b1792b9669a6d023ffb56d7bc8bbde0555e5e972875c6f2239ab9e97b4c59fe6"
+    }
+}
+
+test "a zero byte in the passphrase counts, and the longest salt is accepted" {
+    provide { Ossl } {
+        assert derived_hex([112u8, 97, 0, 115, 115], std.bytes.of_str("salt"), 1u32, 32)? == "ea214b55dd652a969ce1d58deb07a65387dbbda277fdb0dd232aedbe721db8a1"
+        assert derived_hex(std.bytes.of_str("pa"), std.bytes.of_str("salt"), 1u32, 32)? == "2061cffca7eab48d41aa80cb36a52b37437e488bf176953d6755db1c3e2aa916"
+        assert derived_hex(std.bytes.of_str("password"), Vec.filled(1 << 20, 115u8), 1u32, 32)? == "89ed8ae9dc7f7135ef00a119a547911a6437d9ec5073690f71c1c2fd38aec97c"
+    }
 }

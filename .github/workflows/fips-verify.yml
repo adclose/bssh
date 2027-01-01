@@ -38,7 +38,7 @@ jobs:
       - name: Install build tools
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc make perl clang-16 libc6-dev curl ca-certificates git xz-utils >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 2 }
       - name: Install Blood
         run: |
           sh ci/install-blood.sh 0.0.25
@@ -64,5 +64,10 @@ jobs:
           echo "LD_LIBRARY_PATH=/usr/local/lib64" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=/usr/local/lib64" >> "$GITHUB_ENV"
       - run: sh ci/fips-probe.sh /usr/local/ssl/fips-only.cnf
+      - name: Take the expected FIPS failures from the base branch
+        if: github.event_name == 'pull_request'
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git show HEAD^1:ci/fips-expected-failures.txt > ci/fips-expected-failures.txt
       - run: sh ci/fips-test.sh /usr/local/ssl/fips-only.cnf
       - run: sh keys/check-abi.sh /usr/local/include

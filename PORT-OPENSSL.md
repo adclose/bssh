@@ -12,8 +12,8 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 - **Not constant-time unless shown to be.** The compiler may turn branch-free source into branches,
   and nobody has measured the binaries.
 - Not reviewed independently. Written with AI assistance (Claude).
-- bssh uses it for one thing so far: SHA-512 inside `bcrypt_pbkdf` (passphrase-protected key files).
-  Everything else still calls the real OpenSSL.
+- **bssh does not use it.** bssh keeps calling the real OpenSSL, and must until a stage here has been
+  reviewed and the change is decided on purpose.
 
 ## Rules
 
