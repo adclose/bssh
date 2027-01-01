@@ -107,6 +107,20 @@ test "Ed25519 refuses changes, an S past the order and bad points" {
     assert !ed25519_verify(bytes("0200000000000000000000000000000000000000000000000000000000000000").view_of(), text.view_of(), good.view_of())
     assert !ed25519_verify(public.view_of(), text.view_of(), good.view_of()[0..63])
 }
+
+test "Ed25519 refuses every public key of small order" {
+    // R the identity and S zero: accepted without the check whenever [k]A is the identity.
+    let forged = bytes("01${'00'.repeat(63)}")
+    for encoded in [${['01' + '00'.repeat(31), 'ec' + 'ff'.repeat(30) + '7f', '00'.repeat(32), '00'.repeat(31) + '80',
+    '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+    '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85',
+    'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+    'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa'].map(h => `"${h}"`).join(', ')}] {
+        let public = bytes(encoded)
+        assert decode(public.view_of()) is .Some(_)
+        for n in 0..64u64 { assert !ed25519_verify(public.view_of(), message(n, 1, 1).view_of(), forged.view_of()) }
+    }
+}
 `
 }
 for (const [name, curve, n, N] of [['p256', 'prime256v1', 32, N256], ['p384', 'secp384r1', 48, N384]]) {
@@ -138,6 +152,8 @@ for (const [name, curve, n, N] of [['p256', 'prime256v1', 32, N256], ['p384', 's
   const ours = Buffer.concat([be(r, 48), be(s, 48)])
   const priv = c.createPrivateKey({ key: { kty: 'EC', crv: 'P-384', d: d.toString('base64url'), x: q.getPublicKey().subarray(1, 49).toString('base64url'), y: q.getPublicKey().subarray(49).toString('base64url') }, format: 'jwk' })
   if (!c.verify('sha384', Buffer.from('sample'), { key: c.createPublicKey(priv), dsaEncoding: 'ieee-p1363' }, ours)) throw new Error('OpenSSL refuses the vector')
+  const bigS = inv(num(k) % N384, N384) * mod(num(Buffer.alloc(48, 255)) + r * num(d), N384) % N384
+  const bigSig = Buffer.concat([be(r, 48), be(bigS, 48)])
   const theirs = c.sign('sha384', Buffer.from('sample'), { key: priv, dsaEncoding: 'ieee-p1363' })
   t += `
 test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
@@ -155,6 +171,27 @@ test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     assert !p384_verify(public.view_of(), message(48, 1, 1).view_of(), theirs.view_of())
     assert !p384_verify(public.view_of(), digest.view_of(), message(96, 0, 0).view_of())
     assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 0, 0).view_of()) is .None
+    let order = bytes("${hx(be(N384, 48))}")
+    assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
+    assert p384_sign(message(48, 7, 1).view_of(), message(47, 1, 1).view_of(), message(48, 5, 17).view_of()) is .None
+    // r, then s, set to zero and to the order.
+    for from in [0u64, 48] {
+        for fill in [false, true] {
+            let bad = theirs.clone()
+            for i in 0..48u64 { bad[from + i] = if fill { order[i] } else { 0u8 } }
+            assert !p384_verify(public.view_of(), digest.view_of(), bad.view_of())
+        }
+    }
+    assert !p384_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..95])
+    assert !p384_verify(public.view_of(), digest.view_of()[0..47], theirs.view_of())
+    assert p384_on_curve(public.view_of())
+    assert !p384_on_curve(public.view_of()[0..96])
+    let off = public.clone()
+    off[96] = off[96] ^ 1u8
+    assert !p384_on_curve(off.view_of())
+    // A digest past the order is reduced, not refused.
+    let big = bytes("${'ff'.repeat(48)}")
+    assert hex(p384_sign(message(48, 7, 1).view_of(), big.view_of(), message(48, 5, 17).view_of())) == "${hx(bigSig)}"
 }
 `
 }

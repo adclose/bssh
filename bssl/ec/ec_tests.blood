@@ -91,6 +91,16 @@ test "Ed25519 refuses changes, an S past the order and bad points" {
     assert !ed25519_verify(public.view_of(), text.view_of(), good.view_of()[0..63])
 }
 
+test "Ed25519 refuses every public key of small order" {
+    // R the identity and S zero: accepted without the check whenever [k]A is the identity.
+    let forged = bytes("01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+    for encoded in ["0100000000000000000000000000000000000000000000000000000000000000", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", "0000000000000000000000000000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000080", "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"] {
+        let public = bytes(encoded)
+        assert decode(public.view_of()) is .Some(_)
+        for n in 0..64u64 { assert !ed25519_verify(public.view_of(), message(n, 1, 1).view_of(), forged.view_of()) }
+    }
+}
+
 test "p256 keys and ECDH match OpenSSL" {
     assert hex(p256_public(bytes("0000000000000000000000000000000000000000000000000000000000000001").view_of())) == "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
     assert hex(p256_shared(bytes("0000000000000000000000000000000000000000000000000000000000000001").view_of(), bytes("04c7f320d36fb3de7f2365ead7a9b724b18222cf26b04b37a8abe07a2b88392949e49ff23c3428db9bb63090e70bcce60493c7b2ac422c6036c2214040da3b867a").view_of())) == "c7f320d36fb3de7f2365ead7a9b724b18222cf26b04b37a8abe07a2b88392949"
@@ -134,7 +144,7 @@ test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let digest = bytes("9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe")
     assert hex(p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 5, 17).view_of())) == "0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e3827d58b77f2d8c4a92bffadc82b19ec3066cf24707bfd4207b1e911468c1f257bf3faae97a79bd21b24ee7b653cfaf1e111"
     assert p384_verify(public.view_of(), digest.view_of(), bytes("0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e3827d58b77f2d8c4a92bffadc82b19ec3066cf24707bfd4207b1e911468c1f257bf3faae97a79bd21b24ee7b653cfaf1e111").view_of())
-    let theirs = bytes("cd828832e0fa872c06807ec51b2fe616d610577be32dc83f530fb44831917cd207135093aa06e4f4621316d8bb0845e5597f01f79f1612d0a39aad4f1b1274462ac897c3d50099228eaa0ce76b769e872149d14ea1d23c0644b1a871393ce72c")
+    let theirs = bytes("2b6c099b5cb174e89e4836e246fb2f3e8696d31cf17ece9f095c2284f34cf3632b592f8dcbca54bf36f4ed365062ac232389932c9739eb47189483c31604e069de6d75e9d9bf189c82c9624ddfd30daa766087fd527c52dabcf72435c0b0f42b")
     assert p384_verify(public.view_of(), digest.view_of(), theirs.view_of())
     for at in [0u64, 47, 48, 95] {
         let bad = theirs.clone()
@@ -144,4 +154,25 @@ test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     assert !p384_verify(public.view_of(), message(48, 1, 1).view_of(), theirs.view_of())
     assert !p384_verify(public.view_of(), digest.view_of(), message(96, 0, 0).view_of())
     assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 0, 0).view_of()) is .None
+    let order = bytes("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")
+    assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
+    assert p384_sign(message(48, 7, 1).view_of(), message(47, 1, 1).view_of(), message(48, 5, 17).view_of()) is .None
+    // r, then s, set to zero and to the order.
+    for from in [0u64, 48] {
+        for fill in [false, true] {
+            let bad = theirs.clone()
+            for i in 0..48u64 { bad[from + i] = if fill { order[i] } else { 0u8 } }
+            assert !p384_verify(public.view_of(), digest.view_of(), bad.view_of())
+        }
+    }
+    assert !p384_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..95])
+    assert !p384_verify(public.view_of(), digest.view_of()[0..47], theirs.view_of())
+    assert p384_on_curve(public.view_of())
+    assert !p384_on_curve(public.view_of()[0..96])
+    let off = public.clone()
+    off[96] = off[96] ^ 1u8
+    assert !p384_on_curve(off.view_of())
+    // A digest past the order is reduced, not refused.
+    let big = bytes("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+    assert hex(p384_sign(message(48, 7, 1).view_of(), big.view_of(), message(48, 5, 17).view_of())) == "0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e382717066e38f6afe07ac3e447fbca53e4e286e1e1873b592364c9f3a0e3075792fffa70b63956963d72c73dd8ba770aabcc"
 }
