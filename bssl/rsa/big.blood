@@ -1,0 +1,221 @@
+// Modular arithmetic for RSA, in Montgomery form, written for bssl. Numbers are 32-bit limbs in a
+// fixed 128-limb array (512 bytes, so a modulus of up to 4096 bits); each Modulus holds its own limb
+// count. The multiplication is the schoolbook Montgomery reduction of field.blood, generalised to any
+// modulus. The exponentiation is a Montgomery ladder, so it runs a fixed number of steps whatever the
+// exponent, and its arithmetic has no branch or index that depends on a secret.
+//
+// This is NOT a validated module, its timing has not been measured, and it has not been reviewed. A
+// compiler may still introduce a branch the source does not have.
+//
+// Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
+
+namespace brsa
+
+const MAX_LIMBS: u64 = 128
+const LOW: u64 = 0xffffffff
+
+priv struct Modulus {
+    n: [u64; 128],
+    len: u64,
+    // -n^-1 mod 2^32, R^2 mod n and R mod n, where R = 2^(32 len). Computed for the key's modulus.
+    n0: u64,
+    r2: [u64; 128],
+    one: [u64; 128],
+}
+
+priv fn zero() -> [u64; 128] { [0u64; 128] }
+
+priv fn plain_one() -> [u64; 128] {
+    let x = zero()
+    x[0] = 1
+    x
+}
+
+/// a if pick is 1, b if it is 0.
+priv fn choose(pick: u64, a: [u64; 128], b: [u64; 128]) -> [u64; 128] {
+    let mask = 0u64.wrapping_sub(pick.black_box())
+    let out = zero()
+    for i in 0..MAX_LIMBS { out[i] = b[i] ^ ((a[i] ^ b[i]) & mask) }
+    out
+}
+
+/// t - n if t, with the carry `high` above it, is at least n.
+priv fn reduce_once(m: Modulus, t: [u64; 128], high: u64) -> [u64; 128] requires m.len <= MAX_LIMBS && high <= 1 {
+    let d = zero()
+    let borrow = 0u64
+    for i in 0..m.len {
+        let x = t[i].wrapping_sub(m.n[i]).wrapping_sub(borrow)
+        d[i] = x & LOW
+        borrow = x >> 63
+    }
+    choose(high | (1 - borrow), d, t)
+}
+
+priv fn add(m: Modulus, a: [u64; 128], b: [u64; 128]) -> [u64; 128] requires m.len <= MAX_LIMBS {
+    let t = zero()
+    let carry = 0u64
+    for i in 0..m.len {
+        let x = a[i] + b[i] + carry
+        t[i] = x & LOW
+        carry = x >> 32
+    }
+    reduce_once(m, t, carry)
+}
+
+priv fn sub(m: Modulus, a: [u64; 128], b: [u64; 128]) -> [u64; 128] requires m.len <= MAX_LIMBS {
+    let t = zero()
+    let borrow = 0u64
+    for i in 0..m.len {
+        let x = a[i].wrapping_sub(b[i]).wrapping_sub(borrow)
+        t[i] = x & LOW
+        borrow = x >> 63
+    }
+    let mask = 0u64.wrapping_sub(borrow.black_box())
+    let carry = 0u64
+    for i in 0..m.len {
+        let x = t[i] + (m.n[i] & mask) + carry
+        t[i] = x & LOW
+        carry = x >> 32
+    }
+    t
+}
+
+/// a b R^-1 mod n, for a b < n R.
+priv fn mul(m: Modulus, a: [u64; 128], b: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS {
+    let t: [u64; 130] = [0u64; 130]
+    let s = m.len
+    for i in 0..s {
+        let c = 0u64
+        for j in 0..s {
+            let x = t[j] + a[j] * b[i] + c
+            t[j] = x & LOW
+            c = x >> 32
+        }
+        let top = t[s] + c
+        t[s] = top & LOW
+        t[s + 1] = top >> 32
+        let q = t[0].wrapping_mul(m.n0) & LOW
+        c = (t[0] + q * m.n[0]) >> 32
+        for j in 1..s {
+            let x = t[j] + q * m.n[j] + c
+            t[j - 1] = x & LOW
+            c = x >> 32
+        }
+        let x = t[s] + c
+        t[s - 1] = x & LOW
+        t[s] = t[s + 1] + (x >> 32)
+    }
+    let low = zero()
+    for i in 0..s { low[i] = t[i] }
+    reduce_once(m, low, t[s] & 1)
+}
+
+priv fn into(m: Modulus, a: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS { mul(m, a, m.r2) }
+priv fn out_of(m: Modulus, a: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS { mul(m, a, plain_one()) }
+
+/// base^exp mod n, base in Montgomery form, result in Montgomery form. A Montgomery ladder: every bit
+/// does the same operations, so the exponent's value is not visible in the control flow.
+priv fn power(m: Modulus, base: [u64; 128], exp: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS {
+    let r0 = m.one
+    let r1 = base
+    for j in 0..32 * m.len {
+        let i = 32 * m.len - 1 - j
+        let bit = (exp[i / 32] >> (i % 32)) & 1
+        let product = mul(m, r0, r1)
+        let square0 = mul(m, r0, r0)
+        let square1 = mul(m, r1, r1)
+        r0 = choose(bit, product, square0)
+        r1 = choose(bit, square1, product)
+    }
+    r0
+}
+
+/// a^-1 mod n for a in Montgomery form (Fermat); the exponent n - 2 is public.
+priv fn invert(m: Modulus, a: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS {
+    let e = zero()
+    let borrow = 2u64
+    for i in 0..m.len {
+        let x = m.n[i].wrapping_sub(borrow)
+        e[i] = x & LOW
+        borrow = x >> 63
+    }
+    power(m, a, e)
+}
+
+priv fn is_zero(a: [u64; 128]) -> u64 {
+    let any = 0u64
+    for i in 0..MAX_LIMBS { any = any | a[i] }
+    1 - ((any | 0u64.wrapping_sub(any)) >> 63)
+}
+
+priv fn equal(a: [u64; 128], b: [u64; 128]) -> u64 {
+    let diff = zero()
+    for i in 0..MAX_LIMBS { diff[i] = a[i] ^ b[i] }
+    is_zero(diff)
+}
+
+priv fn below(a: [u64; 128], b: [u64; 128]) -> u64 {
+    let borrow = 0u64
+    for i in 0..MAX_LIMBS { borrow = a[i].wrapping_sub(b[i]).wrapping_sub(borrow) >> 63 }
+    borrow
+}
+
+priv fn from_be(data: [u8]) -> [u64; 128] requires data.len <= 512 {
+    let x = zero()
+    for i in 0..data.len {
+        let k = data.len - 1 - i
+        x[k / 4] = x[k / 4] | (data[i].to_u64() << (8 * (k % 4)))
+    }
+    x
+}
+
+priv fn push_be(mut out: Vec<u8>, a: [u64; 128], n: u64) requires n <= 512 {
+    for i in 0..n {
+        let k = n - 1 - i
+        out.push((a[k / 4] >> (8 * (k % 4))).to_u8())
+    }
+}
+
+/// The Montgomery modulus for a big-endian modulus `n` of up to 512 bytes, most significant byte set.
+/// Its n0, r2 and one are computed here the way the fixed constants of bssl/ec were. Nothing else is
+/// touched.
+priv fn Modulus.new(n_bytes: [u8]) -> Option<Modulus> {
+    if n_bytes.len < 1 || n_bytes.len > 512 || n_bytes[0] == 0u8 { return .None }
+    let len = (n_bytes.len + 3) / 4
+    let n = from_be(n_bytes)
+    let bare = Modulus { n: n, len: len, n0: 1, r2: zero(), one: plain_one() }
+    // R mod n and R^2 mod n, by doubling and reducing, R = 2^(32 len).
+    let one = plain_one()
+    for _ in 0..32 * len {
+        let d = add(bare, one, one)
+        one = d
+    }
+    let r2 = plain_one()
+    for _ in 0..64 * len {
+        let d = add(bare, r2, r2)
+        r2 = d
+    }
+    // n0 = -n^-1 mod 2^32 by Newton-Hensel on the lowest limb.
+    let n_low = n[0]
+    let inv = 1u64
+    for _ in 0..5u64 { inv = (inv.wrapping_mul(2u64.wrapping_sub(n_low.wrapping_mul(inv) & LOW)) & LOW) }
+    let n0 = 0u64.wrapping_sub(inv) & LOW
+    .Some(Modulus { n: n, len: len, n0: n0, r2: r2, one: one })
+}
+
+/// base^exp mod n as bytes, for a big-endian `base` below n and a big-endian exponent `exp`. The result
+/// is exactly as wide as the modulus.
+priv fn pow_bytes(n_bytes: [u8], base: [u8], exp: [u8]) -> Option<Vec<u8>> {
+    let .Some(m) = Modulus.new(n_bytes) else { return .None }
+    let k = n_bytes.len
+    if base.len > k { return .None }
+    let bm = into(m, from_be(base))
+    defer std.mem.volatile_zero_slice(mut bm[0..MAX_LIMBS])
+    let em = from_be(exp)
+    defer std.mem.volatile_zero_slice(mut em[0..MAX_LIMBS])
+    let out = out_of(m, power(m, bm, em))
+    defer std.mem.volatile_zero_slice(mut out[0..MAX_LIMBS])
+    let bytes: Vec<u8> = []
+    push_be(mut bytes, out, k)
+    .Some(bytes)
+}

@@ -1,0 +1,84 @@
+// RSA PKCS#1 v1.5 signatures with SHA-256 and SHA-512, over the private and public exponents, written
+// for bssl. The private operation is a constant-time Montgomery ladder; there is no blinding yet and
+// no key generation. Nothing here is FIPS validated.
+//
+// Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
+
+namespace brsa
+
+/// An RSA key. `n` is the modulus and `e` the public exponent; `d` is the private exponent. All are
+/// big-endian, `n` most significant byte set.
+pub struct Key {
+    n: Vec<u8>,
+    e: Vec<u8>,
+    d: Vec<u8>,
+}
+
+pub fn Key.new(n: [u8], e: [u8], d: [u8]) -> Key {
+    Key { n: copy_bytes(n), e: copy_bytes(e), d: copy_bytes(d) }
+}
+
+priv fn copy_bytes(data: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..data.len { v.push(data[i]) }
+    v
+}
+
+// The DER AlgorithmIdentifier prefix of the PKCS#1 v1.5 DigestInfo, through the digest's length byte.
+const DI_SHA256: [u8; 19] = [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+const DI_SHA512: [u8; 19] = [0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40]
+
+/// EMSA-PKCS1-v1_5 padding: 00 01 FF..FF 00 followed by the DigestInfo, wide as the modulus.
+priv fn em_pad(k: u64, di: [u8; 19], hash: [u8]) -> Option<Vec<u8>> {
+    let t_len = 19u64 + hash.len
+    if k < 3 + t_len { return .None }
+    let v: Vec<u8> = [0x00, 0x01]
+    for _ in 0..(k - 3 - t_len) { v.push(0xff) }
+    v.push(0x00)
+    for i in 0..19u64 { v.push(di[i]) }
+    for i in 0..hash.len { v.push(hash[i]) }
+    .Some(v)
+}
+
+priv fn sign(k: Key, di: [u8; 19], hash: [u8]) -> Option<Vec<u8>> {
+    let .Some(em) = em_pad(k.n.len(), di, hash) else { return .None }
+    defer std.mem.volatile_zero(mut em)
+    pow_bytes(k.n.view_of(), em.view_of(), k.d.view_of())
+}
+
+pub fn sign_sha256(k: Key, msg: [u8]) -> Option<Vec<u8>> {
+    let hash = bsha2.sha256(msg)
+    defer std.mem.volatile_zero(mut hash)
+    sign(k, DI_SHA256, hash.view_of())
+}
+
+pub fn sign_sha512(k: Key, msg: [u8]) -> Option<Vec<u8>> {
+    let hash = bsha2.sha512(msg)
+    defer std.mem.volatile_zero(mut hash)
+    sign(k, DI_SHA512, hash.view_of())
+}
+
+priv fn verify(k: Key, di: [u8; 19], hash: [u8], sig: [u8]) -> bool {
+    let .Some(expected) = em_pad(k.n.len(), di, hash) else { return false }
+    let .Some(m) = pow_bytes(k.n.view_of(), sig, k.e.view_of()) else { return false }
+    ct_equal(m.view_of(), expected.view_of())
+}
+
+pub fn verify_sha256(k: Key, msg: [u8], sig: [u8]) -> bool {
+    let hash = bsha2.sha256(msg)
+    defer std.mem.volatile_zero(mut hash)
+    verify(k, DI_SHA256, hash.view_of(), sig)
+}
+
+pub fn verify_sha512(k: Key, msg: [u8], sig: [u8]) -> bool {
+    let hash = bsha2.sha512(msg)
+    defer std.mem.volatile_zero(mut hash)
+    verify(k, DI_SHA512, hash.view_of(), sig)
+}
+
+priv fn ct_equal(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    let diff = 0u8
+    for i in 0..a.len { diff = diff | (a[i] ^ b[i]) }
+    diff == 0u8
+}
