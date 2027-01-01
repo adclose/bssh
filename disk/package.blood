@@ -1,0 +1,12 @@
+Package {
+    name: "sshdisk"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env]
+    // No C symbols of its own: this lets its tests provide std.os.Libc.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "bssh" }
+        Dep { name: "sshsftp" }
+    ]
+}
