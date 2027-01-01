@@ -54,21 +54,21 @@ priv fn append(mut to: Vec<u8>, from: [u8]) {
 
 priv fn sha256(data: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr } {
     let out = zeros(32)
-    crypto_ok(sshkey.Ossl.digest(256i32, data, mut out))?
+    crypto_ok(sshkey.ossl_digest(256i32, data, mut out))?
     out
 }
 
 priv fn ec_generate(alg: KexAlg, mut secret: [u8], mut public: [u8]) needs { sshkey.Ossl } fails { TransportErr } {
     match alg {
-        .Mlkem768X25519 | .Curve25519 => crypto_ok(sshkey.Ossl.x25519_generate(mut secret, mut public))?,
-        .Mlkem768Nistp256 => crypto_ok(sshkey.Ossl.p256_generate(mut secret, mut public))?,
+        .Mlkem768X25519 | .Curve25519 => crypto_ok(sshkey.ossl_x25519_generate(mut secret, mut public))?,
+        .Mlkem768Nistp256 => crypto_ok(sshkey.ossl_p256_generate(mut secret, mut public))?,
     }
 }
 
 priv fn ec_shared(alg: KexAlg, secret: [u8], public: [u8], peer: [u8], mut out: [u8]) needs { sshkey.Ossl } fails { TransportErr } {
     match alg {
-        .Mlkem768X25519 | .Curve25519 => crypto_ok(sshkey.Ossl.x25519_shared(secret, peer, mut out))?,
-        .Mlkem768Nistp256 => crypto_ok(sshkey.Ossl.p256_shared(secret, public, peer, mut out))?,
+        .Mlkem768X25519 | .Curve25519 => crypto_ok(sshkey.ossl_x25519_shared(secret, peer, mut out))?,
+        .Mlkem768Nistp256 => crypto_ok(sshkey.ossl_p256_shared(secret, public, peer, mut out))?,
     }
 }
 
@@ -108,14 +108,14 @@ priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Ossl } fails { Tran
         let hybrid = zeros(HYBRID_SECRET)
         errdefer std.mem.volatile_zero(mut hybrid)
         let public = zeros(MLKEM_PK + 32)
-        crypto_ok(sshkey.Ossl.mlkem768x25519_generate(mut hybrid, mut public))?
+        crypto_ok(sshkey.ossl_mlkem768x25519_generate(mut hybrid, mut public))?
         return Ephemeral { mlkem_seed: [], ec_secret: [], hybrid, public }
     }
     let mlkem_seed = zeros(MLKEM_SEED)
     errdefer std.mem.volatile_zero(mut mlkem_seed)
-    crypto_ok(sshkey.Ossl.random(mut mlkem_seed))?
+    crypto_ok(sshkey.ossl_random(mut mlkem_seed))?
     let public = zeros(MLKEM_PK)
-    crypto_ok(sshkey.Ossl.mlkem_public(mlkem_seed, mut public))?
+    crypto_ok(sshkey.ossl_mlkem_public(mlkem_seed, mut public))?
     let ec_secret = zeros(32)
     errdefer std.mem.volatile_zero(mut ec_secret)
     let ec_public = zeros(alg.ec_point())
@@ -143,13 +143,13 @@ priv fn kex_encapsulate(alg: KexAlg, client: [u8]) -> (Vec<u8>, Vec<u8>) needs {
         let reply = zeros(MLKEM_CT + 32)
         let both = zeros(64)
         defer std.mem.volatile_zero(mut both)
-        crypto_ok(sshkey.Ossl.mlkem768x25519_encaps(client, mut reply, mut both))?
+        crypto_ok(sshkey.ossl_mlkem768x25519_encaps(client, mut reply, mut both))?
         return (reply, combine(both[0..32], both[32..64])?)
     }
     let reply = zeros(MLKEM_CT)
     let kem = zeros(32)
     defer std.mem.volatile_zero(mut kem)
-    crypto_ok(sshkey.Ossl.mlkem_encaps(client[0..MLKEM_PK], mut reply, mut kem))?
+    crypto_ok(sshkey.ossl_mlkem_encaps(client[0..MLKEM_PK], mut reply, mut kem))?
     let secret = zeros(32)
     defer std.mem.volatile_zero(mut secret)
     let public = zeros(alg.ec_point())
@@ -174,12 +174,12 @@ priv fn kex_decapsulate(alg: KexAlg, e: Ephemeral, server: [u8]) -> Vec<u8> need
     if alg == .Mlkem768X25519 {
         let both = zeros(64)
         defer std.mem.volatile_zero(mut both)
-        crypto_ok(sshkey.Ossl.mlkem768x25519_decaps(e.hybrid, server, mut both))?
+        crypto_ok(sshkey.ossl_mlkem768x25519_decaps(e.hybrid, server, mut both))?
         return combine(both[0..32], both[32..64])?
     }
     let kem = zeros(32)
     defer std.mem.volatile_zero(mut kem)
-    crypto_ok(sshkey.Ossl.mlkem_decaps(e.mlkem_seed, server[0..MLKEM_CT], mut kem))?
+    crypto_ok(sshkey.ossl_mlkem_decaps(e.mlkem_seed, server[0..MLKEM_CT], mut kem))?
     let ec = zeros(32)
     defer std.mem.volatile_zero(mut ec)
     let mine: Vec<u8> = e.public[MLKEM_PK..e.public.len()].to_vec()

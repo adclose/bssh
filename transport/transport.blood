@@ -347,7 +347,7 @@ pub fn Transport.start_rekey(mut t: Transport) needs { sshkey.Ossl } fails { Tra
 priv fn Transport.send_kexinit(mut t: Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
     if t.sent_init { return }
     let cookie = zeros(16)
-    crypto_ok(sshkey.Ossl.random(mut cookie))?
+    crypto_ok(sshkey.ossl_random(mut cookie))?
     let b = bssh.SshBuf.new()
     b.put_u8(MSG_KEXINIT)?
     b.put(cookie)?

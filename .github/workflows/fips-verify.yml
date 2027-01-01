@@ -36,7 +36,7 @@ jobs:
     steps:
       # No libssl-dev: the only OpenSSL to build against is the one made below.
       - name: Install build tools
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc make perl clang-16 libc6-dev curl ca-certificates git xz-utils >/dev/null
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc make perl clang-16 libc6-dev curl ca-certificates git xz-utils python3 >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 2 }
       - name: Install Blood

@@ -4,8 +4,11 @@ Package {
     caps: []
     deps: [Dep { name: "bssh" }]
     ffi: .Some { value: Ffi {
-        symbols: ["bssh_*"]
-        macos: Link { c_sources: ["shim.c", "entropy.c"], libs: ["crypto"], ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib"] }
-        linux: Link { c_sources: ["shim.c", "entropy.c"], libs: ["crypto"] }
+        symbols: [
+            "EVP_*", "OSSL_*", "RAND_*", "BN_*",
+            "sched_yield", "clock_gettime", "getrusage", "getloadavg", "statvfs", "sysconf", "getpid",
+        ]
+        macos: Link { libs: ["crypto"], ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib"] }
+        linux: Link { libs: ["crypto"] }
     } }
 }

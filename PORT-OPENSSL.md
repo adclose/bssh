@@ -18,7 +18,7 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 ## Rules
 
 - **All product code is Blood.** Other code is for testing and validation only. `ci/blood-only.sh`
-  enforces it and lists the C still to be replaced.
+  enforces it.
 - A translation is a derived work: keep each file's copyright and license notice and ship the
   Apache 2.0 license (`bssl/LICENSE`).
 - Each stage is checked against published test vectors and against OpenSSL itself.
@@ -42,12 +42,9 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 
 Each stage is planned in detail when it starts; the order may change.
 
-## C still in the product
+## What is not Blood
 
-| File | What it does | Replaced by |
-| --- | --- | --- |
-| `keys/shim.c`, `keys/ossl.h` | calls into OpenSSL's `libcrypto` | stages 2 to 7, an algorithm at a time |
-| `keys/entropy.c` | reads machine state to mix into randomness | Blood, not yet started |
-
-Moving an algorithm off `libcrypto` takes it out of the FIPS validated module. Decide that for each
-one when its stage is done and reviewed.
+No code of ours. bssh links OpenSSL's `libcrypto` and calls it from Blood (`keys/ffi.blood`), so the
+FIPS validated module still does the cryptography when it is enforced. Dropping that dependency needs
+stages 2 to 7, and moving an algorithm off `libcrypto` takes it out of the validated module: decide
+that for each one when its stage is done and reviewed.

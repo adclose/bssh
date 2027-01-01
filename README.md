@@ -20,7 +20,7 @@ is. What exists:
 | Package | Contents | Needs |
 | --- | --- | --- |
 | `bssh` (`wire/`) | Wire buffer (`sshbuf`) and error codes | Nothing: `caps: []`, no C |
-| `sshkey` (`keys/`) | Post-quantum keys, certificates, key files, `authorized_keys` | C code and OpenSSL 3.5+ |
+| `sshkey` (`keys/`) | Post-quantum keys, certificates, key files, `authorized_keys` | OpenSSL 3.5+ (`libcrypto`), called from Blood |
 | `sshtransport` (`transport/`) | Version exchange, packets, key exchange, rekeying. Does no I/O | `sshkey` |
 | `sshsftp` (`sftp/`) | SFTP version 3 server over a storage interface you supply. Does no I/O | Nothing: `caps: []`, no C |
 | `sshserver` (`server/`) | Login, the session channel and the `sftp` subsystem, joining the two above. Does no I/O | `sshtransport`, `sshsftp` |
@@ -36,20 +36,20 @@ at the top of each translated file.
 ## Install
 
 ```sh
-# the buffer only: no C code
+# the buffer only
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path wire --name bssh
 # keys (brings bssh with it)
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path keys --name sshkey --allow-ffi
-# transport: add sshkey first, as above, which approves the C code it brings in
+# transport: add sshkey first, as above, which approves the foreign calls it brings in
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path transport --name sshtransport --allow-ffi
-# SFTP server: no C code (brings bssh with it)
+# SFTP server: no foreign calls (brings bssh with it)
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path sftp --name sshsftp
-# the whole server: add in this order, which approves the C code at each level
+# the whole server: add in this order, which approves the foreign calls at each level
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path keys --name sshkey --allow-ffi
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path transport --name sshtransport --allow-ffi
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path server --name sshserver --allow-ffi
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path sftp --name sshsftp
-# SHA-2 from the OpenSSL translation (not for security use): no C code
+# SHA-2 from the OpenSSL translation (not for security use)
 blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path bssl/sha2 --name bsha2
 ```
 
@@ -57,8 +57,9 @@ blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path bssl/
 
 `sshkey` links the system's `libcrypto`, 3.5 or later: on macOS from Homebrew
 (`brew install openssl`), on Linux from the development package (`libssl-dev`). No OpenSSL headers
-are needed to build, because Blood only allows include paths inside a package: `keys/ossl.h`
-declares the functions used, and `sh keys/check-abi.sh` checks it against real headers.
+are needed to build. There is no C code: `keys/ffi.blood` declares the functions called, and
+`sh keys/check-abi.sh` checks those declarations against real headers. (`v0.9.0` and earlier compile
+a C shim.)
 
 ## Work on it
 
@@ -90,7 +91,7 @@ let k = sshkey.Key.from_line_with(line, allowed)?
 
 Every pull request is built and tested on Linux (x86-64, arm64) and macOS, and again with a FIPS
 provider enforced (`ci/fips-test.sh`; a self-built provider, not a validated configuration). CodeQL
-scans the C. [OpenCode](https://opencode.ai) posts a code review and a security review, using DeepSeek V4.1 Flash 1214 (TEE) through OpenRouter. Those two need the `OPENROUTER_API_KEY`
+scans the checking tools and workflows; it does not read Blood. [OpenCode](https://opencode.ai) posts a code review and a security review, using DeepSeek V4.1 Flash 1214 (TEE) through OpenRouter. Those two need the `OPENROUTER_API_KEY`
 repository secret, do not run for forks, can only read files, and only comment: they do
 not replace review by a person.
 
@@ -209,8 +210,8 @@ A signature is accepted only if both the ML-DSA and the classical half verify.
 ### Randomness
 
 Randomness comes from OpenSSL's generator, seeded by the operating system. Before each operation
-that draws from it, `keys/entropy.c` samples a randomly chosen set of at least four physical sources
-(memory and scheduler timing, clocks, resource use, load, free memory, free disk, address layout)
+that draws from it, `keys/entropy.blood` samples a randomly chosen set of at least four physical sources
+(memory and scheduler timing, clocks, resource use, load, free memory on Linux, free disk, allocator layout)
 and mixes the hash in, credited with zero entropy. It adds to the system's entropy and never
 replaces it, because those readings alone can be guessed.
 
@@ -242,7 +243,7 @@ memory, and it cannot cover copies made by the compiler, OpenSSL's own allocatio
 - Passphrase files with more than 1000 KDF rounds are refused. Files are written with
   `aes256-gcm@openssh.com`; `aes256-ctr` (the `ssh-keygen` default) is also read.
 - Unlike OpenSSH, loading a private key also requires it to match its own public key.
-- `shim.c` (which now also does key exchange and packet encryption), `entropy.c` and `ossl.h` are new C that nobody else has reviewed.
+- The calls into `libcrypto` (`ffi.blood`, `ossl.blood`) and the entropy sampler (`entropy.blood`) are new code that nobody else has reviewed.
 
 ## Differences from the C
 

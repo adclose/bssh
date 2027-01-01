@@ -503,7 +503,7 @@ priv fn sign_pending(mut p: Peer, host: sshkey.Key) -> bool needs { sshkey.Ossl,
     for _ in 0..4 { input.skip_string()? }
     assert input.get_string()? == wanted.host_key
     let hash: Vec<u8> = Vec.filled<u8>(32, 0u8)
-    assert sshkey.Ossl.digest(256i32, wanted.hash_input.view_of(), mut hash) == 1i32
+    assert sshkey.ossl_digest(256i32, wanted.hash_input.view_of(), mut hash) == 1i32
     p.s.sign_reply(host.sign(hash.view_of())?)?
     p.s.feed([])?
     pump(mut p)

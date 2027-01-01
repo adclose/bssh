@@ -1,31 +1,104 @@
+// The libcrypto and C library functions used here, called directly: there is no C of ours in
+// between. `sh keys/check-abi.sh` compiles these declarations against the real headers.
+//
+// C cannot see a buffer's size, so nothing here is safe to call on its own. The functions in
+// ossl.blood check every length first; use those.
+
 namespace sshkey
 
+// Opaque libcrypto objects.
+@repr(transparent) @derive(Copy) struct Md { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct MdCtx { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct PKey { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct PCtx { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Cipher { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct CCtx { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Bld { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Params { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Bn { priv raw: u64 }
+
+// C out-parameters.
+@repr(C) @derive(Copy) struct Size { n: u64 }
+@repr(C) @derive(Copy) struct Int { v: i32 }
+
+// C structs read by the entropy sampler, taken as plain words.
+@repr(C) @derive(Copy) struct Timespec { sec: i64, nsec: i64 }
+@repr(C) struct Rusage { words: [u64; 18] }
+@repr(C) @derive(Copy) struct LoadAvg { a: u64, b: u64, c: u64 }
+// Larger than any platform's struct statvfs.
+@repr(C) struct StatVfs { words: [u64; 32] }
+
 extern service Ossl {
-    fn mix_physical() -> i32 = "bssh_mix_physical"
-    fn random(mut out: [u8]) -> i32 = "bssh_random"
-    fn digest(bits: i32, data: [u8], mut out: [u8]) -> i32 = "bssh_digest"
-    fn mldsa_public(level: i32, seed: [u8], mut pk: [u8]) -> i32 = "bssh_mldsa_public"
-    fn mldsa_sign(level: i32, seed: [u8], ctx: [u8], msg: [u8], mut sig: [u8]) -> i32 = "bssh_mldsa_sign"
-    fn mldsa_verify(level: i32, pk: [u8], ctx: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_mldsa_verify"
-    fn ed25519_public(seed: [u8], mut pk: [u8]) -> i32 = "bssh_ed25519_public"
-    fn ed25519_sign(seed: [u8], msg: [u8], mut sig: [u8]) -> i32 = "bssh_ed25519_sign"
-    fn ed25519_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_ed25519_verify"
-    fn p384_check_public(pk: [u8]) -> i32 = "bssh_p384_check_public"
-    fn p384_check_private(sk: [u8], pk: [u8]) -> i32 = "bssh_p384_check_private"
-    fn p384_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_p384_generate"
-    fn p384_sign(sk: [u8], pk: [u8], msg: [u8], mut sig: [u8]) -> i32 = "bssh_p384_sign"
-    fn p384_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_p384_verify"
-    fn aes256(gcm: i32, encrypt: i32, key: [u8], iv: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 = "bssh_aes256"
-    fn padding(mut out: [u8]) -> i32 = "bssh_padding"
-    fn mlkem_public(seed: [u8], mut pk: [u8]) -> i32 = "bssh_mlkem_public"
-    fn mlkem_encaps(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem_encaps"
-    fn mlkem_decaps(seed: [u8], ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem_decaps"
-    fn mlkem768x25519_encaps(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem768x25519_encaps"
-    fn mlkem768x25519_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_mlkem768x25519_generate"
-    fn mlkem768x25519_decaps(sk: [u8], ct: [u8], mut ss: [u8]) -> i32 = "bssh_mlkem768x25519_decaps"
-    fn x25519_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_x25519_generate"
-    fn x25519_shared(sk: [u8], peer: [u8], mut out: [u8]) -> i32 = "bssh_x25519_shared"
-    fn p256_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_p256_generate"
-    fn p256_shared(sk: [u8], pk: [u8], peer: [u8], mut out: [u8]) -> i32 = "bssh_p256_shared"
-    fn gcm(encrypt: i32, key: [u8], iv: [u8], aad: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 = "bssh_gcm"
+    fn RAND_bytes(@ptr mut out: [u8], len: i32) -> i32 = "RAND_bytes"
+    fn RAND_priv_bytes(@ptr mut out: [u8], len: i32) -> i32 = "RAND_priv_bytes"
+    fn RAND_add(@ptr data: [u8], len: i32, entropy: f64) = "RAND_add"
+
+    fn EVP_sha256() -> Md = "EVP_sha256"
+    fn EVP_sha512() -> Md = "EVP_sha512"
+    fn EVP_Digest(data: [u8], @ptr mut out: [u8], mut n: Int, md: Md, @ptr engine: Option<[u8]>) -> i32 = "EVP_Digest"
+
+    fn BN_bin2bn(@ptr data: [u8], len: i32, @ptr into: Option<[u8]>) -> Option<Bn> = "BN_bin2bn"
+    fn BN_bn2binpad(bn: Bn, @ptr mut out: [u8], len: i32) -> i32 = "BN_bn2binpad"
+    fn BN_clear_free(bn: Bn) = "BN_clear_free"
+
+    fn OSSL_PARAM_BLD_new() -> Option<Bld> = "OSSL_PARAM_BLD_new"
+    fn OSSL_PARAM_BLD_push_utf8_string(b: Bld, key: std.ffi.CStr, value: std.ffi.CStr, len: u64) -> i32 = "OSSL_PARAM_BLD_push_utf8_string"
+    // Keeps the pointer until OSSL_PARAM_BLD_to_param.
+    fn OSSL_PARAM_BLD_push_octet_string(b: Bld, key: std.ffi.CStr, data: [u8]) -> i32 = "OSSL_PARAM_BLD_push_octet_string"
+    fn OSSL_PARAM_BLD_push_BN(b: Bld, key: std.ffi.CStr, bn: Bn) -> i32 = "OSSL_PARAM_BLD_push_BN"
+    fn OSSL_PARAM_BLD_to_param(b: Bld) -> Option<Params> = "OSSL_PARAM_BLD_to_param"
+    fn OSSL_PARAM_BLD_free(b: Bld) = "OSSL_PARAM_BLD_free"
+    fn OSSL_PARAM_free(p: Params) = "OSSL_PARAM_free"
+
+    fn EVP_PKEY_CTX_new_from_name(@ptr libctx: Option<[u8]>, name: std.ffi.CStr, @ptr props: Option<[u8]>) -> Option<PCtx> = "EVP_PKEY_CTX_new_from_name"
+    fn EVP_PKEY_CTX_new_from_pkey(@ptr libctx: Option<[u8]>, key: PKey, @ptr props: Option<[u8]>) -> Option<PCtx> = "EVP_PKEY_CTX_new_from_pkey"
+    fn EVP_PKEY_CTX_free(c: PCtx) = "EVP_PKEY_CTX_free"
+    fn EVP_PKEY_CTX_set_params(c: PCtx, p: Params) -> i32 = "EVP_PKEY_CTX_set_params"
+    fn EVP_PKEY_fromdata_init(c: PCtx) -> i32 = "EVP_PKEY_fromdata_init"
+    fn EVP_PKEY_fromdata(c: PCtx, mut key: Option<PKey>, selection: i32, p: Params) -> i32 = "EVP_PKEY_fromdata"
+    fn EVP_PKEY_keygen_init(c: PCtx) -> i32 = "EVP_PKEY_keygen_init"
+    fn EVP_PKEY_generate(c: PCtx, mut key: Option<PKey>) -> i32 = "EVP_PKEY_generate"
+    fn EVP_PKEY_public_check(c: PCtx) -> i32 = "EVP_PKEY_public_check"
+    fn EVP_PKEY_pairwise_check(c: PCtx) -> i32 = "EVP_PKEY_pairwise_check"
+    fn EVP_PKEY_new_raw_public_key_ex(@ptr libctx: Option<[u8]>, name: std.ffi.CStr, @ptr props: Option<[u8]>, data: [u8]) -> Option<PKey> = "EVP_PKEY_new_raw_public_key_ex"
+    fn EVP_PKEY_new_raw_private_key_ex(@ptr libctx: Option<[u8]>, name: std.ffi.CStr, @ptr props: Option<[u8]>, data: [u8]) -> Option<PKey> = "EVP_PKEY_new_raw_private_key_ex"
+    fn EVP_PKEY_get_raw_public_key(key: PKey, @ptr mut out: [u8], mut len: Size) -> i32 = "EVP_PKEY_get_raw_public_key"
+    fn EVP_PKEY_get_raw_private_key(key: PKey, @ptr mut out: [u8], mut len: Size) -> i32 = "EVP_PKEY_get_raw_private_key"
+    fn EVP_PKEY_get_bn_param(key: PKey, name: std.ffi.CStr, mut bn: Option<Bn>) -> i32 = "EVP_PKEY_get_bn_param"
+    fn EVP_PKEY_get_octet_string_param(key: PKey, name: std.ffi.CStr, mut out: [u8], mut len: Size) -> i32 = "EVP_PKEY_get_octet_string_param"
+    fn EVP_PKEY_free(key: PKey) = "EVP_PKEY_free"
+
+    fn EVP_PKEY_encapsulate_init(c: PCtx, @ptr p: Option<[u8]>) -> i32 = "EVP_PKEY_encapsulate_init"
+    fn EVP_PKEY_encapsulate(c: PCtx, @ptr mut ct: [u8], mut ct_len: Size, @ptr mut ss: [u8], mut ss_len: Size) -> i32 = "EVP_PKEY_encapsulate"
+    fn EVP_PKEY_decapsulate_init(c: PCtx, @ptr p: Option<[u8]>) -> i32 = "EVP_PKEY_decapsulate_init"
+    fn EVP_PKEY_decapsulate(c: PCtx, @ptr mut ss: [u8], mut ss_len: Size, ct: [u8]) -> i32 = "EVP_PKEY_decapsulate"
+    fn EVP_PKEY_derive_init(c: PCtx) -> i32 = "EVP_PKEY_derive_init"
+    fn EVP_PKEY_derive_set_peer(c: PCtx, peer: PKey) -> i32 = "EVP_PKEY_derive_set_peer"
+    fn EVP_PKEY_derive(c: PCtx, @ptr mut out: [u8], mut len: Size) -> i32 = "EVP_PKEY_derive"
+
+    fn EVP_MD_CTX_new() -> Option<MdCtx> = "EVP_MD_CTX_new"
+    fn EVP_MD_CTX_free(m: MdCtx) = "EVP_MD_CTX_free"
+    fn EVP_DigestSignInit_ex(m: MdCtx, @ptr pctx: Option<[u8]>, md: Option<std.ffi.CStr>, @ptr libctx: Option<[u8]>, @ptr props: Option<[u8]>, key: PKey, p: Option<Params>) -> i32 = "EVP_DigestSignInit_ex"
+    fn EVP_DigestSign(m: MdCtx, @ptr mut sig: [u8], mut len: Size, msg: [u8]) -> i32 = "EVP_DigestSign"
+    fn EVP_DigestVerifyInit_ex(m: MdCtx, @ptr pctx: Option<[u8]>, md: Option<std.ffi.CStr>, @ptr libctx: Option<[u8]>, @ptr props: Option<[u8]>, key: PKey, p: Option<Params>) -> i32 = "EVP_DigestVerifyInit_ex"
+    fn EVP_DigestVerify(m: MdCtx, sig: [u8], msg: [u8]) -> i32 = "EVP_DigestVerify"
+
+    fn EVP_aes_256_gcm() -> Cipher = "EVP_aes_256_gcm"
+    fn EVP_aes_256_ctr() -> Cipher = "EVP_aes_256_ctr"
+    fn EVP_CIPHER_CTX_new() -> Option<CCtx> = "EVP_CIPHER_CTX_new"
+    fn EVP_CIPHER_CTX_free(c: CCtx) = "EVP_CIPHER_CTX_free"
+    fn EVP_CipherInit_ex(c: CCtx, cipher: Cipher, @ptr engine: Option<[u8]>, @ptr key: [u8], @ptr iv: [u8], encrypt: i32) -> i32 = "EVP_CipherInit_ex"
+    fn EVP_CIPHER_CTX_ctrl(c: CCtx, kind: i32, arg: i32, @ptr mut data: [u8]) -> i32 = "EVP_CIPHER_CTX_ctrl"
+    // One C function, declared twice: with no output buffer, the input is associated data.
+    fn EVP_CipherUpdate_aad(c: CCtx, @ptr out: Option<[u8]>, mut n: Int, @ptr data: [u8], len: i32) -> i32 = "EVP_CipherUpdate"
+    fn EVP_CipherUpdate(c: CCtx, @ptr mut out: [u8], mut n: Int, @ptr data: [u8], len: i32) -> i32 = "EVP_CipherUpdate"
+    fn EVP_CipherFinal_ex(c: CCtx, @ptr mut out: [u8], mut n: Int) -> i32 = "EVP_CipherFinal_ex"
+
+    fn sched_yield() -> i32 = "sched_yield"
+    fn clock_gettime(clock: i32, mut t: Timespec) -> i32 = "clock_gettime"
+    fn getrusage(who: i32, mut usage: Rusage) -> i32 = "getrusage"
+    fn getloadavg(mut load: LoadAvg, n: i32) -> i32 = "getloadavg"
+    fn statvfs(path: std.ffi.CStr, mut s: StatVfs) -> i32 = "statvfs"
+    fn sysconf(name: i32) -> i64 = "sysconf"
+    fn getpid() -> i32 = "getpid"
 }

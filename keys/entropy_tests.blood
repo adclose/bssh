@@ -5,7 +5,7 @@ test "physical entropy mixes a varying set of at least four sources" {
         let low: i32 = 8i32
         let high: i32 = 0i32
         for _ in 0..200 {
-            let used = Ossl.mix_physical()
+            let used = ossl_mix_physical()
             assert used >= 4i32 && used <= 8i32
             if used < low { low = used }
             if used > high { high = used }
@@ -18,8 +18,8 @@ test "random output never repeats" {
     provide { Ossl } {
         let a: Vec<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
         let b = a.clone()
-        ok(Ossl.random(mut a))?
-        ok(Ossl.random(mut b))?
+        ok(ossl_random(mut a))?
+        ok(ossl_random(mut b))?
         assert a != b
     }
 }
