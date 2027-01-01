@@ -114,7 +114,8 @@ for (const bits of [2048, 3072, 4096]) {
     const badE1 = Buffer.from('01', 'hex')
     const evenE = Buffer.from(e, 'hex'); evenE[evenE.length - 1] &= 0xfe
     const longE = Buffer.alloc(16, 3); longE[longE.length - 1] |= 1
-    const longD = Buffer.concat([Buffer.from(d, 'hex'), Buffer.alloc(1, 1)])
+    // Exactly n.length + 1 bytes, so it is longer than n whatever size the random d came out.
+  const longD = Buffer.alloc(k + 1, 1)
     t += `test "RSA keys are validated on construction" {
     let n = bytes("${n}")
     let e = bytes("${e}")
