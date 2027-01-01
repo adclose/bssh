@@ -136,9 +136,14 @@ def check_values(root, include):
 def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
     text = open(os.path.join(root, 'keys/ffi.blood')).read()
-    body = text[text.index('extern service Ossl {'):]
-    declared = re.findall(r'^    fn \w+\((.*)\)(?: -> (.+?))? = "(\w+)"$', body, re.M)
-    lines = sum(1 for line in body.splitlines() if line.startswith('    fn '))
+    # The whole file, however a declaration is indented: none may go unchecked.
+    declared = re.findall(r'^[ \t]*fn \w+\((.*)\)(?: -> (.+?))? = "(\w+)"$', text, re.M)
+    lines = sum(1 for line in text.splitlines() if re.match(r'\s*(pub\s+)?fn\s', line))
+    symbols = {symbol for _, _, symbol in declared}
+    manifest = open(os.path.join(root, 'keys/package.blood')).read()
+    allowed = set(re.findall(r'"(\w+)"', manifest[manifest.index('symbols: ['):manifest.index(']', manifest.index('symbols: ['))]))
+    if allowed != symbols:
+        sys.exit('check-abi: keys/package.blood allows %s, declared are others' % sorted(allowed ^ symbols))
     if not declared or len(declared) != lines:
         sys.exit('check-abi: could not read every declaration in keys/ffi.blood')
 
@@ -168,6 +173,10 @@ def main():
             got = 'w64' if c_result.endswith('size_t') else 'w32'
         if want != got:
             bad.append('%s: returns %s here, %s in C' % (symbol, want, c_result))
+        elif want == 'ptr':
+            handle = HANDLES[re.sub(r'^Option<(.*)>$', r'\1', result)]
+            if pointee(c_result) != handle:
+                bad.append('%s: returns %s in C, not %s *' % (symbol, c_result, handle))
     check_values(root, sys.argv[1])
     for line in bad:
         print('check-abi: ' + line, file=sys.stderr)

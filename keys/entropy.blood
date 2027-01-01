@@ -87,7 +87,8 @@ priv fn load(mut pool: Vec<u8>) needs { Ossl } {
 
 priv fn free_memory(mut pool: Vec<u8>) needs { Ossl } {
     if std.os.target() == .Linux {
-        put(mut pool, Ossl.sysconf(SC_AVPHYS_PAGES).to_u64())
+        let pages = Ossl.sysconf(SC_AVPHYS_PAGES)
+        if pages >= 0 { put(mut pool, pages.to_u64()) }
     }
 }
 
