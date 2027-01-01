@@ -1,0 +1,230 @@
+// X25519 (RFC 7748) and Ed25519 (RFC 8032), written for bssl.
+//
+// This is NOT a validated module, its timing has not been measured, and it has not been reviewed. The
+// source has no branch or index that depends on a secret; a compiler may still introduce one.
+//
+// Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
+
+namespace bec
+
+const FE: Modulus = Modulus {
+    n: [0xffffffed, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0x7fffffff, 0x0, 0x0, 0x0, 0x0],
+    len: 8,
+    n0: 0x286bca1b,
+    r2: [0x5a4, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0],
+    one: [0x26, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0],
+}
+
+const ORDER: Modulus = Modulus {
+    n: [0x5cf5d3ed, 0x5812631a, 0xa2f79cd6, 0x14def9de, 0x0, 0x0, 0x0, 0x10000000, 0x0, 0x0, 0x0, 0x0],
+    len: 8,
+    n0: 0x12547e1b,
+    r2: [0x449c0f01, 0xa40611e3, 0x68859347, 0xd00e1ba7, 0x17f5be65, 0xceec73d2, 0x7c309a3d, 0x399411b, 0x0, 0x0, 0x0, 0x0],
+    one: [0x8d98951d, 0xd6ec3174, 0x737dcf70, 0xc6ef5bf4, 0xfffffffe, 0xffffffff, 0xffffffff, 0xfffffff, 0x0, 0x0, 0x0, 0x0],
+}
+
+const ED_D: [u64; 12] = [0xdf47e9fa, 0x80ed8bfe, 0xafc62973, 0x10a18777, 0xbc188690, 0xe5939207, 0x729fc526, 0x2c822b5a, 0x0, 0x0, 0x0, 0x0]
+const ED_D2: [u64; 12] = [0xbe8fd3f4, 0x1db17fd, 0x5f8c52e7, 0x21430eef, 0x78310d20, 0xcb27240f, 0xe53f8a4d, 0x590456b4, 0x0, 0x0, 0x0, 0x0]
+const SQRT_M1: [u64; 12] = [0xfe2bdb04, 0x3b5807d4, 0xb51be9ed, 0x3f590fd, 0x336202d1, 0x6d6e16bf, 0xd6c71ba8, 0x75776b0b, 0x0, 0x0, 0x0, 0x0]
+const BASE_X: [u64; 12] = [0x3f9da287, 0xe2cabc55, 0x2396e489, 0x9ca59856, 0xade4b5b7, 0x9879936b, 0x7e6077d0, 0x759e2370, 0x0, 0x0, 0x0, 0x0]
+const BASE_Y: [u64; 12] = [0x3333334a, 0x33333333, 0x33333333, 0x33333333, 0x33333333, 0x33333333, 0x33333333, 0x33333333, 0x0, 0x0, 0x0, 0x0]
+const BASE_T: [u64; 12] = [0x994ae86c, 0x4f0896aa, 0xb612506e, 0xe3b7ad11, 0xf183c492, 0x46c7a922, 0xfeb3930d, 0x5e181c59, 0x0, 0x0, 0x0, 0x0]
+const A24: [u64; 12] = [0x468ba6, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0]
+
+// (p - 5) / 8
+const SQRT_POWER: [u64; 12] = [0xfffffffd, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xfffffff, 0x0, 0x0, 0x0, 0x0]
+
+priv fn clamp(mut k: [u64; 12]) {
+    k[0] = k[0] & 0xfffffff8u64
+    k[7] = (k[7] & 0x7fffffffu64) | 0x40000000u64
+}
+
+/// The shared secret, or nothing if it would be zero (a peer point of small order).
+pub fn x25519(scalar: [u8], point: [u8]) -> Option<Vec<u8>> {
+    if scalar.len != 32 || point.len != 32 { return .None }
+    let k = from_le(scalar)
+    clamp(mut k)
+    let u = from_le(point)
+    u[7] = u[7] & 0x7fffffffu64
+    let x1 = into(FE, reduce_once(FE, u, 0))
+    let x2 = FE.one
+    let z2 = zero()
+    let x3 = x1
+    let z3 = FE.one
+    let swap = 0u64
+    for j in 0..255u64 {
+        let t = 254 - j
+        let bit = (k[t / 32] >> (t % 32)) & 1
+        swap = swap ^ bit
+        let sx = choose(swap, x3, x2)
+        x3 = choose(swap, x2, x3)
+        x2 = sx
+        let sz = choose(swap, z3, z2)
+        z3 = choose(swap, z2, z3)
+        z2 = sz
+        swap = bit
+        let a = add(FE, x2, z2)
+        let aa = mul(FE, a, a)
+        let b = sub(FE, x2, z2)
+        let bb = mul(FE, b, b)
+        let e = sub(FE, aa, bb)
+        let da = mul(FE, sub(FE, x3, z3), a)
+        let cb = mul(FE, add(FE, x3, z3), b)
+        let plus = add(FE, da, cb)
+        let minus = sub(FE, da, cb)
+        x3 = mul(FE, plus, plus)
+        z3 = mul(FE, x1, mul(FE, minus, minus))
+        x2 = mul(FE, aa, bb)
+        z2 = mul(FE, e, add(FE, aa, mul(FE, A24, e)))
+    }
+    x2 = choose(swap, x3, x2)
+    z2 = choose(swap, z3, z2)
+    let shared = out_of(FE, mul(FE, x2, invert(FE, z2)))
+    std.mem.volatile_zero_slice(mut k[0..12])
+    if is_zero(shared) == 1 { return .None }
+    let out: Vec<u8> = []
+    push_le(mut out, shared, 32)
+    .Some(out)
+}
+
+/// The public key of a 32-byte X25519 private key.
+pub fn x25519_public(scalar: [u8]) -> Option<Vec<u8>> {
+    let base = Vec.filled(32, 0u8)
+    base[0] = 9u8
+    x25519(scalar, base.view_of())
+}
+
+// Extended twisted Edwards coordinates, in Montgomery form.
+priv struct Ed {
+    x: [u64; 12],
+    y: [u64; 12],
+    z: [u64; 12],
+    t: [u64; 12],
+}
+
+// The unified addition, complete on this curve, so it also doubles.
+priv fn Ed.add(a: Ed, b: Ed) -> Ed {
+    let m = mul(FE, sub(FE, a.y, a.x), sub(FE, b.y, b.x))
+    let p = mul(FE, add(FE, a.y, a.x), add(FE, b.y, b.x))
+    let c = mul(FE, mul(FE, a.t, ED_D2), b.t)
+    let zz = mul(FE, a.z, b.z)
+    let d = add(FE, zz, zz)
+    let e = sub(FE, p, m)
+    let f = sub(FE, d, c)
+    let g = add(FE, d, c)
+    let h = add(FE, p, m)
+    Ed { x: mul(FE, e, f), y: mul(FE, g, h), z: mul(FE, f, g), t: mul(FE, e, h) }
+}
+
+priv fn Ed.times(base: Ed, k: [u64; 12]) -> Ed {
+    let r = Ed { x: zero(), y: FE.one, z: FE.one, t: zero() }
+    for j in 0..256u64 {
+        let i = 255 - j
+        r = r.add(r)
+        let s = r.add(base)
+        let bit = (k[i / 32] >> (i % 32)) & 1
+        r = Ed { x: choose(bit, s.x, r.x), y: choose(bit, s.y, r.y), z: choose(bit, s.z, r.z), t: choose(bit, s.t, r.t) }
+    }
+    r
+}
+
+priv fn base() -> Ed { Ed { x: BASE_X, y: BASE_Y, z: FE.one, t: BASE_T } }
+
+priv fn Ed.encode(a: Ed) -> Vec<u8> {
+    let zi = invert(FE, a.z)
+    let x = out_of(FE, mul(FE, a.x, zi))
+    let y = out_of(FE, mul(FE, a.y, zi))
+    y[7] = y[7] | ((x[0] & 1) << 31)
+    let out: Vec<u8> = []
+    push_le(mut out, y, 32)
+    out
+}
+
+/// A public key's point. Everything here is public. Non-canonical encodings are refused (RFC 8032).
+priv fn decode(data: [u8]) -> Option<Ed> requires data.len == 32 {
+    let y = from_le(data)
+    let sign = y[7] >> 31
+    y[7] = y[7] & 0x7fffffffu64
+    if below(y, FE.n) == 0 { return .None }
+    let my = into(FE, y)
+    let yy = mul(FE, my, my)
+    let u = sub(FE, yy, FE.one)
+    let v = add(FE, mul(FE, ED_D, yy), FE.one)
+    let v3 = mul(FE, mul(FE, v, v), v)
+    let v7 = mul(FE, mul(FE, v3, v3), v)
+    let x = mul(FE, mul(FE, u, v3), power(FE, mul(FE, u, v7), SQRT_POWER))
+    let vxx = mul(FE, v, mul(FE, x, x))
+    if equal(vxx, u) == 0 {
+        if equal(vxx, sub(FE, zero(), u)) == 0 { return .None }
+        x = mul(FE, x, SQRT_M1)
+    }
+    let plain = out_of(FE, x)
+    if is_zero(plain) == 1 && sign == 1 { return .None }
+    if (plain[0] & 1) != sign { x = sub(FE, zero(), x) }
+    .Some(Ed { x: x, y: my, z: FE.one, t: mul(FE, x, my) })
+}
+
+/// A 64-byte little-endian number mod the group order.
+priv fn wide_mod_order(data: [u8]) -> [u64; 12] requires data.len == 64 {
+    let low = out_of(ORDER, into(ORDER, from_le(data[0..32])))
+    // high 2^256 mod L is one Montgomery multiplication by R^2.
+    let high = mul(ORDER, from_le(data[32..64]), ORDER.r2)
+    add(ORDER, low, high)
+}
+
+priv fn hash3(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
+    let h = bsha2.Sha512.new()
+    h.update(a)
+    h.update(b)
+    h.update(c)
+    h.finish()
+}
+
+/// The public key of a 32-byte seed.
+pub fn ed25519_public(seed: [u8]) -> Option<Vec<u8>> {
+    if seed.len != 32 { return .None }
+    let h = bsha2.sha512(seed)
+    let a = from_le(h.view_of()[0..32])
+    clamp(mut a)
+    let public = base().times(a).encode()
+    std.mem.volatile_zero(mut h)
+    std.mem.volatile_zero_slice(mut a[0..12])
+    .Some(public)
+}
+
+pub fn ed25519_sign(seed: [u8], message: [u8]) -> Option<Vec<u8>> {
+    if seed.len != 32 { return .None }
+    let h = bsha2.sha512(seed)
+    let a = from_le(h.view_of()[0..32])
+    clamp(mut a)
+    let public = base().times(a).encode()
+    let nonce = hash3(h.view_of()[32..64], message, [])
+    let r = wide_mod_order(nonce.view_of())
+    let big_r = base().times(r).encode()
+    let digest = hash3(big_r.view_of(), public.view_of(), message)
+    let k = wide_mod_order(digest.view_of())
+    let reduced = out_of(ORDER, into(ORDER, a))
+    let s = add(ORDER, r, mul(ORDER, into(ORDER, k), reduced))
+    let out: Vec<u8> = big_r.clone()
+    push_le(mut out, s, 32)
+    std.mem.volatile_zero(mut h)
+    std.mem.volatile_zero(mut nonce)
+    std.mem.volatile_zero_slice(mut a[0..12])
+    std.mem.volatile_zero_slice(mut r[0..12])
+    std.mem.volatile_zero_slice(mut reduced[0..12])
+    .Some(out)
+}
+
+pub fn ed25519_verify(public: [u8], message: [u8], signature: [u8]) -> bool {
+    if public.len != 32 || signature.len != 64 { return false }
+    let .Some(a) = decode(public) else { return false }
+    let s = from_le(signature[32..64])
+    if below(s, ORDER.n) == 0 { return false }
+    let digest = hash3(signature[0..32], public, message)
+    let k = wide_mod_order(digest.view_of())
+    let minus = Ed { x: sub(FE, zero(), a.x), y: a.y, z: a.z, t: sub(FE, zero(), a.t) }
+    let r = base().times(s).add(minus.times(k)).encode()
+    let differs = 0u8
+    for i in 0..32u64 { differs = differs | (r[i] ^ signature[i]) }
+    differs == 0u8
+}

@@ -33,8 +33,8 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 | 2 | HMAC, HKDF, PBKDF2 (`bssl/mac/`) | Done |
 | 3 | SHA-3, SHAKE (`bssl/sha3/`) | Done |
 | 4 | Constant-time helpers, AES-GCM (`bssl/aes/`) | AES-256 CTR and GCM done |
-| 5 | Big numbers | |
-| 6 | Elliptic curves: X25519, Ed25519, P-256, P-384 | |
+| 5 | Big numbers (only what the curves need, in `bssl/ec/`) | Done for the curves |
+| 6 | Elliptic curves: X25519, Ed25519, P-256, P-384 (`bssl/ec/`) | Done |
 | 7 | ML-KEM, ML-DSA, SLH-DSA (`bssl/mlkem/`: ML-KEM-768; `bssl/mldsa/`: ML-DSA) | ML-KEM-768 and ML-DSA done |
 | 8 | ASN.1, DER, PEM, X.509 | |
 | 9 | TLS 1.3 | |

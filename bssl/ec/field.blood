@@ -1,0 +1,178 @@
+// Arithmetic modulo an odd prime of 256 or 384 bits, in Montgomery form, written for bssl.
+//
+// This is NOT a validated module, its timing has not been measured, and it has not been reviewed. The
+// source has no branch or index that depends on a secret; a compiler may still introduce one.
+//
+// Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
+
+namespace bec
+
+// Numbers are 32-bit limbs, least significant first; a 256-bit modulus uses eight of the twelve.
+priv struct Modulus {
+    n: [u64; 12],
+    len: u64,
+    // -n^-1 mod 2^32, R^2 mod n and R mod n, where R = 2^(32 len).
+    n0: u64,
+    r2: [u64; 12],
+    one: [u64; 12],
+}
+
+const LOW: u64 = 0xffffffff
+
+priv fn zero() -> [u64; 12] { [0u64; 12] }
+
+priv fn plain_one() -> [u64; 12] {
+    let x = zero()
+    x[0] = 1
+    x
+}
+
+/// a if pick is 1, b if it is 0.
+priv fn choose(pick: u64, a: [u64; 12], b: [u64; 12]) -> [u64; 12] {
+    let mask = 0u64.wrapping_sub(pick.black_box())
+    let out = zero()
+    for i in 0..12u64 { out[i] = b[i] ^ ((a[i] ^ b[i]) & mask) }
+    out
+}
+
+/// t - n if t, with the carry `high` above it, is at least n.
+priv fn reduce_once(m: Modulus, t: [u64; 12], high: u64) -> [u64; 12] requires m.len <= 12 && high <= 1 {
+    let d = zero()
+    let borrow = 0u64
+    for i in 0..m.len {
+        let x = t[i].wrapping_sub(m.n[i]).wrapping_sub(borrow)
+        d[i] = x & LOW
+        borrow = x >> 63
+    }
+    choose(high | (1 - borrow), d, t)
+}
+
+priv fn add(m: Modulus, a: [u64; 12], b: [u64; 12]) -> [u64; 12] requires m.len <= 12 {
+    let t = zero()
+    let carry = 0u64
+    for i in 0..m.len {
+        let x = a[i] + b[i] + carry
+        t[i] = x & LOW
+        carry = x >> 32
+    }
+    reduce_once(m, t, carry)
+}
+
+priv fn sub(m: Modulus, a: [u64; 12], b: [u64; 12]) -> [u64; 12] requires m.len <= 12 {
+    let t = zero()
+    let borrow = 0u64
+    for i in 0..m.len {
+        let x = a[i].wrapping_sub(b[i]).wrapping_sub(borrow)
+        t[i] = x & LOW
+        borrow = x >> 63
+    }
+    let mask = 0u64.wrapping_sub(borrow.black_box())
+    let carry = 0u64
+    for i in 0..m.len {
+        let x = t[i] + (m.n[i] & mask) + carry
+        t[i] = x & LOW
+        carry = x >> 32
+    }
+    t
+}
+
+/// a b R^-1 mod n, for a b < n R.
+priv fn mul(m: Modulus, a: [u64; 12], b: [u64; 12]) -> [u64; 12] requires m.len >= 1 && m.len <= 12 {
+    let t: [u64; 14] = [0u64; 14]
+    let s = m.len
+    for i in 0..s {
+        let c = 0u64
+        for j in 0..s {
+            let x = t[j] + a[j] * b[i] + c
+            t[j] = x & LOW
+            c = x >> 32
+        }
+        let top = t[s] + c
+        t[s] = top & LOW
+        t[s + 1] = top >> 32
+        let q = t[0].wrapping_mul(m.n0) & LOW
+        c = (t[0] + q * m.n[0]) >> 32
+        for j in 1..s {
+            let x = t[j] + q * m.n[j] + c
+            t[j - 1] = x & LOW
+            c = x >> 32
+        }
+        let x = t[s] + c
+        t[s - 1] = x & LOW
+        t[s] = t[s + 1] + (x >> 32)
+    }
+    let low = zero()
+    for i in 0..s { low[i] = t[i] }
+    reduce_once(m, low, t[s] & 1)
+}
+
+priv fn into(m: Modulus, a: [u64; 12]) -> [u64; 12] requires m.len >= 1 && m.len <= 12 { mul(m, a, m.r2) }
+priv fn out_of(m: Modulus, a: [u64; 12]) -> [u64; 12] requires m.len >= 1 && m.len <= 12 { mul(m, a, plain_one()) }
+
+/// base^e, base and result in Montgomery form. The exponent is public.
+priv fn power(m: Modulus, base: [u64; 12], e: [u64; 12]) -> [u64; 12] requires m.len >= 1 && m.len <= 12 {
+    let r = m.one
+    for k in 0..32 * m.len {
+        let i = 32 * m.len - 1 - k
+        r = mul(m, r, r)
+        if (e[i / 32] >> (i % 32)) & 1 == 1 { r = mul(m, r, base) }
+    }
+    r
+}
+
+/// a^-1 for a in Montgomery form (Fermat); 0 gives 0.
+priv fn invert(m: Modulus, a: [u64; 12]) -> [u64; 12] requires m.len >= 1 && m.len <= 12 {
+    // n - 2 does not borrow past the lowest limb for any modulus here but one, so do it in full.
+    let e = zero()
+    let borrow = 2u64
+    for i in 0..m.len {
+        let x = m.n[i].wrapping_sub(borrow)
+        e[i] = x & LOW
+        borrow = x >> 63
+    }
+    power(m, a, e)
+}
+
+priv fn is_zero(a: [u64; 12]) -> u64 {
+    let any = 0u64
+    for i in 0..12u64 { any = any | a[i] }
+    1 - ((any | 0u64.wrapping_sub(any)) >> 63)
+}
+
+priv fn equal(a: [u64; 12], b: [u64; 12]) -> u64 {
+    let diff = zero()
+    for i in 0..12u64 { diff[i] = a[i] ^ b[i] }
+    is_zero(diff)
+}
+
+priv fn below(a: [u64; 12], b: [u64; 12]) -> u64 {
+    let borrow = 0u64
+    for i in 0..12u64 { borrow = a[i].wrapping_sub(b[i]).wrapping_sub(borrow) >> 63 }
+    borrow
+}
+
+priv fn from_be(data: [u8]) -> [u64; 12] requires data.len <= 48 {
+    let x = zero()
+    for i in 0..data.len {
+        let k = data.len - 1 - i
+        x[k / 4] = x[k / 4] | (data[i].to_u64() << (8 * (k % 4)))
+    }
+    x
+}
+
+priv fn from_le(data: [u8]) -> [u64; 12] requires data.len <= 48 {
+    let x = zero()
+    for i in 0..data.len { x[i / 4] = x[i / 4] | (data[i].to_u64() << (8 * (i % 4))) }
+    x
+}
+
+priv fn push_be(mut out: Vec<u8>, a: [u64; 12], n: u64) requires n <= 48 {
+    for i in 0..n {
+        let k = n - 1 - i
+        out.push((a[k / 4] >> (8 * (k % 4))).to_u8())
+    }
+}
+
+priv fn push_le(mut out: Vec<u8>, a: [u64; 12], n: u64) requires n <= 48 {
+    for i in 0..n { out.push((a[i / 4] >> (8 * (i % 4))).to_u8()) }
+}
