@@ -1,0 +1,169 @@
+// Expected values were produced by OpenSSL (through Node's crypto). Long values are compared by their
+// SHA3-256.
+
+namespace baes
+
+priv fn hex(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in data.view_of() {
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
+    }
+    out
+}
+
+priv fn message(n: u64, k: u64, c: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * k + c) % 256).to_u8()) }
+    v
+}
+
+test "the S-box circuit gives the S-box for all 256 bytes" {
+    let digest: Vec<u8> = []
+    let at = 0u64
+    while at < 256 {
+        let bytes: [u8; 64] = [0u8; 64]
+        for i in 0..64u64 { bytes[i] = (at + i).to_u8() }
+        let q: [u64; 8] = [0u64; 8]
+        slice(bytes, mut q)
+        sbox(mut q)
+        unslice(q, mut bytes)
+        for i in 0..64u64 { digest.push(bytes[i]) }
+        at = at + 64
+    }
+    assert hex(bsha3.sha3_256(digest.view_of())) == "97bd25952e6ec83d0a9631dd6f1d5e5fe2f3244722fddaff6a738151427eaee4"
+}
+
+test "GCM matches OpenSSL at the block boundaries" {
+    let k = Aes256.new(message(32, 7, 1).view_of())
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(0, 3, 2).view_of(), message(0, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+        assert hex(tag) == "e58679bc8e50790eef2bdebd518516d7"
+        let back = k.open(message(12, 5, 9).view_of(), message(0, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(0, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), message(0, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+        assert hex(tag) == "ea1f36f8a5c05c6d0116d237739d2ee5"
+        let back = k.open(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(0, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(0, 3, 2).view_of(), message(1, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "c1e33ba6c01f90b43d50963dc8358f8779885f0db90bc3b11c542fab710308b8"
+        assert hex(tag) == "5beb224787c26917e399fcc985825047"
+        let back = k.open(message(12, 5, 9).view_of(), message(0, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(1, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), message(15, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "fdf3ff519752b8963db9d24bd066ace55dbf2a646acb5359efccb03b277ec491"
+        assert hex(tag) == "2c67d3ea7560293178dfeb8267f5201d"
+        let back = k.open(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(15, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(16, 3, 2).view_of(), message(16, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "28fdbb7ad64f40047f4edac1be385532363443a97af1a70125d16bc3764e5183"
+        assert hex(tag) == "cee43305b4309e97509e7f720ffff814"
+        let back = k.open(message(12, 5, 9).view_of(), message(16, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(16, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(20, 3, 2).view_of(), message(17, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "c84d917a43dcb8abe5fc6141ccd85a3719166a67b833a86971d024331134e3fb"
+        assert hex(tag) == "f65091cb87944e81f9031a1bc3eee8a0"
+        let back = k.open(message(12, 5, 9).view_of(), message(20, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(17, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), message(63, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "377cd981317142dd3fd2483abfea5b06652c7009bbd0518824762e81f6bf4565"
+        assert hex(tag) == "3b24035396fdbaa47af5c1bab9222831"
+        let back = k.open(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(63, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(0, 3, 2).view_of(), message(64, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "051b5aee71cb9a05ba5539507a9e37d81bab5455f9664b277b897c2d0e74f669"
+        assert hex(tag) == "e2263e21fa4771b9199b67e2856471fe"
+        let back = k.open(message(12, 5, 9).view_of(), message(0, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(64, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(33, 3, 2).view_of(), message(65, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "e7beb9b1765f82de13e0ead1ea129c418be85b4addd0e04e78977377a15ccea2"
+        assert hex(tag) == "06d7e3f4a767124beda79ce832b32962"
+        let back = k.open(message(12, 5, 9).view_of(), message(33, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(65, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), message(1000, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "b21e7f018c7084d12460283d668c546a6bb965ca5793de88df57722e0b37a8a3"
+        assert hex(tag) == "16a383a4135bf4aeab7692b080e2c5d1"
+        let back = k.open(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(1000, 11, 4)
+    }
+    {
+        let (ct, tag) = k.seal(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), message(4096, 11, 4).view_of())
+        assert hex(bsha3.sha3_256(ct.view_of())) == "9f496aa9df57fcca147475cb1cfa1f808dcf0524bec478aa87b3e4f959a43414"
+        assert hex(tag) == "dcb12dba02bc6d6ee52eb6036fae267c"
+        let back = k.open(message(12, 5, 9).view_of(), message(4, 3, 2).view_of(), ct.view_of(), tag.view_of())
+        let .Some(plain) = back else { assert false
+            return }
+        assert plain == message(4096, 11, 4)
+    }
+}
+
+test "CTR matches OpenSSL, including a counter that carries across the block" {
+    let k = Aes256.new(message(32, 7, 1).view_of())
+    assert hex(bsha3.sha3_256(k.ctr([0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8], message(1, 11, 4).view_of()).view_of())) == "8bf02b8b238233453488311be9b316e58ab7e1356ce948cb90dfef1af56992eb"
+    assert hex(bsha3.sha3_256(k.ctr([2u8, 15u8, 28u8, 41u8, 54u8, 67u8, 80u8, 93u8, 106u8, 119u8, 132u8, 145u8, 158u8, 171u8, 184u8, 197u8], message(200, 11, 4).view_of()).view_of())) == "63b06071990fa8ad250413992b1a16dc21564790722012b3d43f7051f1a6979b"
+    assert hex(bsha3.sha3_256(k.ctr([255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8], message(200, 11, 4).view_of()).view_of())) == "35f0a40ef0840cc7b9f8e48ead32578e63f5715b30abd7a1785f63834fca79e4"
+    assert hex(bsha3.sha3_256(k.ctr([0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8], message(100, 11, 4).view_of()).view_of())) == "482e2027556b0074c2fbb62b087fec7ef25113e23dc71f15ca4b004e3a7f033b"
+}
+
+priv fn refused(k: Aes256, iv: Vec<u8>, aad: Vec<u8>, ct: Vec<u8>, tag: Vec<u8>) -> bool {
+    k.open(iv.view_of(), aad.view_of(), ct.view_of(), tag.view_of()) is .None
+}
+
+test "GCM refuses any change, and a short tag" {
+    let k = Aes256.new(message(32, 7, 1).view_of())
+    let iv = message(12, 5, 9)
+    let aad = message(4, 3, 2)
+    let (ct, tag) = k.seal(iv.view_of(), aad.view_of(), message(40, 11, 4).view_of())
+    assert !refused(k, iv, aad, ct, tag)
+    let bad = tag.clone()
+    bad[15] = bad[15] ^ 1u8
+    assert refused(k, iv, aad, ct, bad)
+    let changed = ct.clone()
+    changed[39] = changed[39] ^ 128u8
+    assert refused(k, iv, aad, changed, tag)
+    assert refused(k, iv, message(4, 3, 3), ct, tag)
+    assert refused(k, message(12, 5, 8), aad, ct, tag)
+    assert refused(k, iv, aad, ct, message(15, 1, 0))
+    k.wipe()
+}

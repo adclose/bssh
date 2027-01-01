@@ -32,7 +32,7 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 | 1 | SHA-224, SHA-256, SHA-384, SHA-512 (`bssl/sha2/`) | Done |
 | 2 | HMAC, HKDF, PBKDF2 (`bssl/mac/`) | Done |
 | 3 | SHA-3, SHAKE (`bssl/sha3/`) | Done |
-| 4 | Constant-time helpers, AES-GCM | |
+| 4 | Constant-time helpers, AES-GCM (`bssl/aes/`) | AES-256 CTR and GCM done |
 | 5 | Big numbers | |
 | 6 | Elliptic curves: X25519, Ed25519, P-256, P-384 | |
 | 7 | ML-KEM, ML-DSA, SLH-DSA (`bssl/mlkem/`: ML-KEM-768; `bssl/mldsa/`: ML-DSA) | ML-KEM-768 and ML-DSA done |
