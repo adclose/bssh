@@ -18,7 +18,7 @@ An **unofficial** translation of parts of [OpenSSH](https://www.openssh.com/) in
 Translated from `openssh-portable` at `ff2488f5da81687e579b8ff3152755a85b82b4d0`.
 
 **Early work.** The pieces of an SFTP-only SSH server are here and work with OpenSSH's `sftp`, but
-there is no network listener and no disk or cloud storage, so it is not a server you can run as it
+there is no network listener and no cloud storage, so it is not a server you can run as it
 is. What exists:
 
 | Package | Contents | Needs |
@@ -28,6 +28,7 @@ is. What exists:
 | `sshtransport` (`transport/`) | Version exchange, packets, key exchange, rekeying. Does no I/O | `sshkey` |
 | `sshsftp` (`sftp/`) | SFTP version 3 server over a storage interface you supply. Does no I/O | Nothing: `caps: []`, no C |
 | `sshserver` (`server/`) | Login, the session channel and the `sftp` subsystem, joining the two above. Does no I/O | `sshtransport`, `sshsftp` |
+| `sshdisk` (`disk/`) | SFTP storage over a real directory. Never follows symbolic links | The operating system's files |
 
 **Post-quantum by default.** Algorithms a quantum computer could break are refused unless you turn
 them on: see [Classical algorithms](#classical-algorithms).
@@ -153,7 +154,7 @@ provide { sshsftp.MemoryStorage(now) } {             // or your own `Storage` la
   `lsetstat`, `limits`, `expand-path`, `copy-data`, `home-directory`, `users-groups-by-id`.
 - Read-only mode, and allow and deny lists by request name (exact names; OpenSSH takes patterns).
 - A backend is a `layer` for the `Storage` service in `sftp/storage.blood`, and declares its own
-  capabilities. `MemoryStorage` is the only one here; there is **no disk or cloud backend yet**.
+  capabilities. `MemoryStorage` is here and `DiskStorage` is in `disk/`; there is **no cloud backend**.
 - Every path reaches the backend absolute and normalized, so `..` cannot climb above `/`. It is
   resolved by name, which differs from the kernel when the path goes through a symbolic link.
   **Keeping users inside their own directory, and links inside it, is the backend's job.**
