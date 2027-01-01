@@ -83,5 +83,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git config --global --add safe.directory "$PWD"
-          git show HEAD^1:ci/fips-expected-failures.txt > ci/fips-expected-failures.txt
+          list=$(mktemp)
+          git show HEAD^1:ci/fips-expected-failures.txt > "$list"
+          rm -rf ci/fips-expected-failures.txt
+          mv "$list" ci/fips-expected-failures.txt
       - run: sh ci/fips-test.sh /opt/fips/openssl.cnf
