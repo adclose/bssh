@@ -70,6 +70,16 @@ t += `    // Points of small order give no secret.
     assert x25519(message(32, 1, 1).view_of(), zero.view_of()) is .None
 }
 
+test "X25519 masks the top bit and reduces a u past the field" {
+    let scalar = message(32, 7, 1)
+    let nine = Vec.filled(32, 0u8)
+    nine[0] = 9u8
+    let want = hex(x25519_public(scalar.view_of()))
+    nine[31] = 128u8
+    assert hex(x25519(scalar.view_of(), nine.view_of())) == want
+    assert hex(x25519(scalar.view_of(), bytes("f6${'ff'.repeat(30)}7f").view_of())) == want
+}
+
 test "Ed25519 matches OpenSSL" {
 `
 for (const [n, len] of [0, 1, 64, 200].entries()) {
@@ -106,6 +116,11 @@ test "Ed25519 refuses changes, an S past the order and bad points" {
     assert !ed25519_verify(bytes("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f").view_of(), text.view_of(), good.view_of())
     assert !ed25519_verify(bytes("0200000000000000000000000000000000000000000000000000000000000000").view_of(), text.view_of(), good.view_of())
     assert !ed25519_verify(public.view_of(), text.view_of(), good.view_of()[0..63])
+}
+
+test "Ed25519 refuses a sign bit on a zero x" {
+    assert decode(bytes("01${'00'.repeat(30)}80").view_of()) is .None
+    assert decode(bytes("ec${'ff'.repeat(31)}").view_of()) is .None
 }
 
 test "Ed25519 refuses every public key of small order" {
@@ -189,6 +204,19 @@ test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let off = public.clone()
     off[96] = off[96] ^ 1u8
     assert !p384_on_curve(off.view_of())
+    // Another point format, a coordinate past the field, and private scalars out of range.
+    let compressed = public.clone()
+    compressed[0] = 2u8
+    assert !p384_on_curve(compressed.view_of())
+    let past = public.clone()
+    for i in 1..49u64 { past[i] = 255u8 }
+    assert !p384_on_curve(past.view_of())
+    assert !p384_verify(off.view_of(), digest.view_of(), theirs.view_of())
+    assert !p384_verify(public.view_of()[0..96], digest.view_of(), theirs.view_of())
+    for bad in [message(48, 0, 0), order.clone(), message(47, 1, 1)] {
+        assert p384_sign(bad.view_of(), digest.view_of(), message(48, 5, 17).view_of()) is .None
+        assert p384_shared(bad.view_of(), public.view_of()) is .None
+    }
     // A digest past the order is reduced, not refused.
     let big = bytes("${'ff'.repeat(48)}")
     assert hex(p384_sign(message(48, 7, 1).view_of(), big.view_of(), message(48, 5, 17).view_of())) == "${hx(bigSig)}"

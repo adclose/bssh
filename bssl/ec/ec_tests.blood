@@ -49,6 +49,16 @@ test "X25519 matches OpenSSL" {
     assert x25519(message(32, 1, 1).view_of(), zero.view_of()) is .None
 }
 
+test "X25519 masks the top bit and reduces a u past the field" {
+    let scalar = message(32, 7, 1)
+    let nine = Vec.filled(32, 0u8)
+    nine[0] = 9u8
+    let want = hex(x25519_public(scalar.view_of()))
+    nine[31] = 128u8
+    assert hex(x25519(scalar.view_of(), nine.view_of())) == want
+    assert hex(x25519(scalar.view_of(), bytes("f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f").view_of())) == want
+}
+
 test "Ed25519 matches OpenSSL" {
     {
         assert hex(ed25519_public(message(32, 3, 0).view_of())) == "9a3360596bc21712c03345a9d4e9f184c0920619ecd4795b063d4f0987cf863f"
@@ -89,6 +99,11 @@ test "Ed25519 refuses changes, an S past the order and bad points" {
     assert !ed25519_verify(bytes("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f").view_of(), text.view_of(), good.view_of())
     assert !ed25519_verify(bytes("0200000000000000000000000000000000000000000000000000000000000000").view_of(), text.view_of(), good.view_of())
     assert !ed25519_verify(public.view_of(), text.view_of(), good.view_of()[0..63])
+}
+
+test "Ed25519 refuses a sign bit on a zero x" {
+    assert decode(bytes("0100000000000000000000000000000000000000000000000000000000000080").view_of()) is .None
+    assert decode(bytes("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").view_of()) is .None
 }
 
 test "Ed25519 refuses every public key of small order" {
@@ -144,7 +159,7 @@ test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let digest = bytes("9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe")
     assert hex(p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 5, 17).view_of())) == "0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e3827d58b77f2d8c4a92bffadc82b19ec3066cf24707bfd4207b1e911468c1f257bf3faae97a79bd21b24ee7b653cfaf1e111"
     assert p384_verify(public.view_of(), digest.view_of(), bytes("0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e3827d58b77f2d8c4a92bffadc82b19ec3066cf24707bfd4207b1e911468c1f257bf3faae97a79bd21b24ee7b653cfaf1e111").view_of())
-    let theirs = bytes("2b6c099b5cb174e89e4836e246fb2f3e8696d31cf17ece9f095c2284f34cf3632b592f8dcbca54bf36f4ed365062ac232389932c9739eb47189483c31604e069de6d75e9d9bf189c82c9624ddfd30daa766087fd527c52dabcf72435c0b0f42b")
+    let theirs = bytes("791764704153f110d0731c25e1ac068673082decd6a0f36b70d7b23379722a18c13f515fbd94a7aad637dbfcfa4147f779ac9d28cdd7c0a53e97eae556f7f20bbd8a7691a39cb98e401fb85b3004ce24f0dc36764ff064627805e9861c83b8f1")
     assert p384_verify(public.view_of(), digest.view_of(), theirs.view_of())
     for at in [0u64, 47, 48, 95] {
         let bad = theirs.clone()
@@ -172,6 +187,19 @@ test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let off = public.clone()
     off[96] = off[96] ^ 1u8
     assert !p384_on_curve(off.view_of())
+    // Another point format, a coordinate past the field, and private scalars out of range.
+    let compressed = public.clone()
+    compressed[0] = 2u8
+    assert !p384_on_curve(compressed.view_of())
+    let past = public.clone()
+    for i in 1..49u64 { past[i] = 255u8 }
+    assert !p384_on_curve(past.view_of())
+    assert !p384_verify(off.view_of(), digest.view_of(), theirs.view_of())
+    assert !p384_verify(public.view_of()[0..96], digest.view_of(), theirs.view_of())
+    for bad in [message(48, 0, 0), order.clone(), message(47, 1, 1)] {
+        assert p384_sign(bad.view_of(), digest.view_of(), message(48, 5, 17).view_of()) is .None
+        assert p384_shared(bad.view_of(), public.view_of()) is .None
+    }
     // A digest past the order is reduced, not refused.
     let big = bytes("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
     assert hex(p384_sign(message(48, 7, 1).view_of(), big.view_of(), message(48, 5, 17).view_of())) == "0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e382717066e38f6afe07ac3e447fbca53e4e286e1e1873b592364c9f3a0e3075792fffa70b63956963d72c73dd8ba770aabcc"
