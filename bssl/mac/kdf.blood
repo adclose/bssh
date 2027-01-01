@@ -1,0 +1,89 @@
+// Translated to Blood from OpenSSL 3.5.9's providers/implementations/kdfs/hkdf.c and pbkdf2.c. Unofficial: not part of, or
+// endorsed by, the OpenSSL Project.
+//
+// Copyright 2016-2025 The OpenSSL Project Authors. All Rights Reserved.
+//
+// Licensed under the Apache License 2.0 (the "License").  You may not use
+// this file except in compliance with the License.  You can obtain a copy
+// in the file LICENSE in the source distribution or at
+// https://www.openssl.org/source/license.html
+//
+// HKDF (RFC 5869) and PBKDF2 (RFC 8018) over HMAC-SHA-2. This is NOT a validated module: use OpenSSL's where it matters.
+
+namespace bmac
+
+@derive(Copy)
+pub enum KdfError {
+    BadLength,
+    NoIterations,
+}
+
+/// The most PBKDF2 will be asked for here. The standard allows more; an allocation that size does not.
+pub const PBKDF2_MAX_LENGTH: u64 = 1 << 20
+
+/// HKDF-Extract. An empty salt means a salt of zeros, as the RFC says.
+pub fn hkdf_extract(hash: Hash, salt: [u8], ikm: [u8]) -> Vec<u8> {
+    hmac(hash, salt, ikm)
+}
+
+/// HKDF-Expand: `length` bytes from the pseudorandom key, at most 255 digests' worth.
+pub fn hkdf_expand(hash: Hash, prk: [u8], info: [u8], length: u64) -> Vec<u8> fails { KdfError } {
+    if length > 255 * hash.size() { fail KdfError.BadLength }
+    let keyed = Hmac.new(hash, prk)
+    defer keyed.wipe()
+    let out: Vec<u8> = Vec.with_capacity(length)
+    let previous: Vec<u8> = []
+    defer std.mem.volatile_zero(mut previous)
+    let counter = 1u64
+    while out.len() < length {
+        let m = keyed.duplicate()
+        m.update(previous.view_of())
+        m.update(info)
+        m.update([counter.to_u8()])
+        std.mem.volatile_zero(mut previous)
+        previous = m.finish()
+        let take = std.num.min(previous.len(), length - out.len())
+        for i in 0..take { out.push(previous[i]) }
+        counter = counter + 1
+    }
+    out
+}
+
+/// Extract, then expand.
+pub fn hkdf(hash: Hash, salt: [u8], ikm: [u8], info: [u8], length: u64) -> Vec<u8> fails { KdfError } {
+    let prk = hkdf_extract(hash, salt, ikm)
+    defer std.mem.volatile_zero(mut prk)
+    hkdf_expand(hash, prk.view_of(), info, length)?
+}
+
+/// PBKDF2. Like OpenSSL's default provider with the SP 800-132 lower bounds off, it accepts short
+/// salts and few iterations: choosing safe ones is the caller's job.
+pub fn pbkdf2(hash: Hash, password: [u8], salt: [u8], iterations: u64, length: u64) -> Vec<u8> fails { KdfError } {
+    if iterations == 0 { fail KdfError.NoIterations }
+    if length == 0 || length > PBKDF2_MAX_LENGTH { fail KdfError.BadLength }
+    let keyed = Hmac.new(hash, password)
+    defer keyed.wipe()
+    let out: Vec<u8> = Vec.with_capacity(length)
+    let block = 1u64
+    while out.len() < length {
+        let first = keyed.duplicate()
+        first.update(salt)
+        first.update([(block >> 24).to_u8(), (block >> 16).to_u8(), (block >> 8).to_u8(), block.to_u8()])
+        let u = first.finish()
+        let t: Vec<u8> = Vec.with_capacity(u.len())
+        for x in u.view_of() { t.push(x) }
+        for _ in 1..iterations {
+            let m = keyed.duplicate()
+            m.update(u.view_of())
+            std.mem.volatile_zero(mut u)
+            u = m.finish()
+            for i in 0..t.len() { t[i] = t[i] ^ u[i] }
+        }
+        let take = std.num.min(t.len(), length - out.len())
+        for i in 0..take { out.push(t[i]) }
+        std.mem.volatile_zero(mut u)
+        std.mem.volatile_zero(mut t)
+        block = block + 1
+    }
+    out
+}

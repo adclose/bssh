@@ -132,6 +132,19 @@ pub fn Sha512.update(mut s: Sha512, data: [u8]) {
     }
 }
 
+/// A second state with the same input so far.
+pub fn Sha512.duplicate(s: Sha512) -> Sha512 {
+    let pending: Vec<u8> = Vec.with_capacity(128)
+    for x in s.pending.view_of() { pending.push(x) }
+    Sha512 { h: s.h, pending: pending, length: s.length, size: s.size }
+}
+
+/// Clears a state that will not be finished.
+pub fn Sha512.wipe(mut s: Sha512) {
+    std.mem.volatile_zero(mut s.pending)
+    std.mem.volatile_zero_slice(mut s.h[0..8])
+}
+
 /// The digest: 64 bytes, or 48 for SHA-384. Consumes the state.
 pub fn Sha512.finish(move s: Sha512) -> Vec<u8> {
     // The length in bits is 128 bits wide: the top three bits of the byte count spill over.

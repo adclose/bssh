@@ -1,0 +1,268 @@
+// Expected values were produced by the openssl tool and agree with Python's hmac and hashlib.
+
+namespace bmac
+
+priv fn hex(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in data.view_of() {
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
+    }
+    out
+}
+
+priv fn message(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * 7 + 3) % 256).to_u8()) }
+    v
+}
+
+test "HMAC-Sha224 with keys around the block length, and empty input" {
+    assert hex(hmac(.Sha224, message(0).view_of(), message(0).view_of())) == "5ce14f72894662213e2748d2a6ba234b74263910cedde2f5a9271524"
+    assert hex(hmac(.Sha224, message(0).view_of(), message(1).view_of())) == "1f92625bc1a7acb20a657193023e393f832a9ce27b662068e274e68e"
+    assert hex(hmac(.Sha224, message(0).view_of(), message(64).view_of())) == "d187967982bf13885724aadeb3e349d69d6de52c614897e619498fc4"
+    assert hex(hmac(.Sha224, message(0).view_of(), message(300).view_of())) == "19079d0c4d2bd173c4e6a72e897bad8142a24385433874e885ef5f1b"
+    assert hex(hmac(.Sha224, message(1).view_of(), message(0).view_of())) == "5f2cadbc9ec5aba489216dbe4352f21131c1db29135b96ded157f8a0"
+    assert hex(hmac(.Sha224, message(1).view_of(), message(1).view_of())) == "f7427e4bf20130c9fb53f8c2e188fd90d300b096bc8fc4ac65050408"
+    assert hex(hmac(.Sha224, message(1).view_of(), message(64).view_of())) == "fae7e02e9419074cf7f11f1e107a4bdffbc5a2e05e12f919e0be3c10"
+    assert hex(hmac(.Sha224, message(1).view_of(), message(300).view_of())) == "99cbb91f951482ded4baf6858a076890926a583436fde549fe7c6e56"
+    assert hex(hmac(.Sha224, message(28).view_of(), message(0).view_of())) == "1ff0e8cb4d4ff3c3563ebecb9a65475b7506d483b9c71c90d5cd8e3d"
+    assert hex(hmac(.Sha224, message(28).view_of(), message(1).view_of())) == "b9d621cdb155df95957fd2ca5cbc5aafd3f3dc00081ca4853e026638"
+    assert hex(hmac(.Sha224, message(28).view_of(), message(64).view_of())) == "9b5a089dda9f7abe33c57d82af0cb83bef37da0b2eaa8abe25e9b1a3"
+    assert hex(hmac(.Sha224, message(28).view_of(), message(300).view_of())) == "03d82df7b9bfbc7b3e7facd10edbd66ed2df41b1990e527c0cd9804b"
+    assert hex(hmac(.Sha224, message(63).view_of(), message(0).view_of())) == "0f40ac535d5d7a632932835a56a3bbb520f42f9f01a1b20268be21bd"
+    assert hex(hmac(.Sha224, message(63).view_of(), message(1).view_of())) == "6d47c71e5c9761782563986a63616f981e64408cf8df5b52ee8ff7a9"
+    assert hex(hmac(.Sha224, message(63).view_of(), message(64).view_of())) == "1a9e104de98e23b0054fe961b78ae820815eee1a265d79b58dbaef4f"
+    assert hex(hmac(.Sha224, message(63).view_of(), message(300).view_of())) == "6f662e619ee45ab986bff56a49bafd42d97fa87057bcb41948857b24"
+    assert hex(hmac(.Sha224, message(64).view_of(), message(0).view_of())) == "f59812d4443514baf879c888eab41d8324bfc1d45fefedc3ffd14c72"
+    assert hex(hmac(.Sha224, message(64).view_of(), message(1).view_of())) == "b91cff0999d571a707f1dd8d73c7937785be19482a1b8efa0e6649f0"
+    assert hex(hmac(.Sha224, message(64).view_of(), message(64).view_of())) == "a43ed6fce6ff937321896f8249a2f23cdbfb93d9c8e44459d930aa94"
+    assert hex(hmac(.Sha224, message(64).view_of(), message(300).view_of())) == "df366e9fcd8319892d32520c977b9469f445cad3edfb0352d2170815"
+    assert hex(hmac(.Sha224, message(65).view_of(), message(0).view_of())) == "a5eba728a6c4ba53882d240059c47ca2945e03678b9c807879fdf5b7"
+    assert hex(hmac(.Sha224, message(65).view_of(), message(1).view_of())) == "a9ea5f9e4b05e80ec5fffded46234303abd15f9478f7eb39a15e68df"
+    assert hex(hmac(.Sha224, message(65).view_of(), message(64).view_of())) == "56401b74822af329d5b655a7221e26bdc8adb0947eba3e265cff0aae"
+    assert hex(hmac(.Sha224, message(65).view_of(), message(300).view_of())) == "492d669e345d48dd1bc638fef83c4539b981305999e1b9d7ef470f4b"
+    assert hex(hmac(.Sha224, message(192).view_of(), message(0).view_of())) == "bbf5934de9e0e9f4ceb4f12d1154c381f1e6dd2acee962644dca2458"
+    assert hex(hmac(.Sha224, message(192).view_of(), message(1).view_of())) == "e30e564b699d18cf6aa9cd606edb972f87c7ee47fd84be6cd82279c9"
+    assert hex(hmac(.Sha224, message(192).view_of(), message(64).view_of())) == "2046038ea01ab859c8979196ddca11cbd927dc229dbd2c7b3a0a7c3e"
+    assert hex(hmac(.Sha224, message(192).view_of(), message(300).view_of())) == "162c5da4621788c679bf2b0f541f1c45d67b2d93c42188890f535732"
+}
+
+test "HMAC-Sha256 with keys around the block length, and empty input" {
+    assert hex(hmac(.Sha256, message(0).view_of(), message(0).view_of())) == "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+    assert hex(hmac(.Sha256, message(0).view_of(), message(1).view_of())) == "a6d76548fe8ed070bb909d99999aab3123ea3de416a2d58bcefb8f867962bb86"
+    assert hex(hmac(.Sha256, message(0).view_of(), message(64).view_of())) == "3bee6947db78828489afa4af1a3638897419f73ecc39c4a51c89cbfb29ee3647"
+    assert hex(hmac(.Sha256, message(0).view_of(), message(300).view_of())) == "ac65a398031ef3bfc31cddff50998eb401da5ef9f27a87aaab095a946e82b065"
+    assert hex(hmac(.Sha256, message(1).view_of(), message(0).view_of())) == "be8d44d01aa938627809668b7364a21ed8e9fc8cffa64d18846d126789d4cef8"
+    assert hex(hmac(.Sha256, message(1).view_of(), message(1).view_of())) == "29482d48f4c7d300c53bd826466ed037f992e20e12c1a378fb843bef991c4186"
+    assert hex(hmac(.Sha256, message(1).view_of(), message(64).view_of())) == "8debc62483a89f508fc22e11c104e1052354928d3dd4945e8d8b425aa01df4f5"
+    assert hex(hmac(.Sha256, message(1).view_of(), message(300).view_of())) == "b4e27a6d044a2ef34eca2d28c13c8672b9be8b720e65e0e626e1bafa5a666232"
+    assert hex(hmac(.Sha256, message(32).view_of(), message(0).view_of())) == "feffb2318c2191c4f11e1fc0ee3d808697d6073ae8a1c30be5f1a169ceff13e6"
+    assert hex(hmac(.Sha256, message(32).view_of(), message(1).view_of())) == "ad7d511e6f20043c087d265961cfc15abba98ebad5c61b838604e54f8c8c3e8f"
+    assert hex(hmac(.Sha256, message(32).view_of(), message(64).view_of())) == "56b73d45c6c334a706e6a55a661654989f17d2cd1ef75d8aaca279a06677a690"
+    assert hex(hmac(.Sha256, message(32).view_of(), message(300).view_of())) == "1a0cb378ef7dead17d1ed8e9739b43841c2c5572976b91fdeff8d41e0ea2bad2"
+    assert hex(hmac(.Sha256, message(63).view_of(), message(0).view_of())) == "646aefd3a921995422ef7683d9726a66715f7e764d7e2211478f1c19b2ca13c8"
+    assert hex(hmac(.Sha256, message(63).view_of(), message(1).view_of())) == "c6fc1833e35573b1a3375243f1743ef75b558b247fe06e9c36bb2c0f9f4f946b"
+    assert hex(hmac(.Sha256, message(63).view_of(), message(64).view_of())) == "874a95872a95a0c213e91a11ae5f128d8b399e82b71481d4fa21f86f01d56407"
+    assert hex(hmac(.Sha256, message(63).view_of(), message(300).view_of())) == "6f0b8327abaf651f2348a5f24a1a43b9cc13598dc71eaef304d07abc5b8922d6"
+    assert hex(hmac(.Sha256, message(64).view_of(), message(0).view_of())) == "58c7e63111455c2bf96038a7f89d0b8003da9a940571640f70d14f4f3f983fc1"
+    assert hex(hmac(.Sha256, message(64).view_of(), message(1).view_of())) == "22dab55a607db4dbcd226da72fc092b814943e95bfb6456cdfa4a2879efb8a51"
+    assert hex(hmac(.Sha256, message(64).view_of(), message(64).view_of())) == "5bc06492d41dfdf3ad044ed4121556b97ae51ec46d854c9b92bc4ed5e28cd68a"
+    assert hex(hmac(.Sha256, message(64).view_of(), message(300).view_of())) == "6cbf217d896eb32c70d3c71c115d8cbc051b97341b3f2aa92d941ce5dd2a2790"
+    assert hex(hmac(.Sha256, message(65).view_of(), message(0).view_of())) == "34bb3ae87adcec2d42a585be6634ffec56e8cf0caac667a4e398ee1e46015c15"
+    assert hex(hmac(.Sha256, message(65).view_of(), message(1).view_of())) == "3a7dba9e4b7fb27d5e14214ff63d2de31ac061fd23877de531f91769d6d9c6e2"
+    assert hex(hmac(.Sha256, message(65).view_of(), message(64).view_of())) == "d8ecd2b0514fb0ab8418ee7634a93aca3cda3d0e2dd6637c4824078451705169"
+    assert hex(hmac(.Sha256, message(65).view_of(), message(300).view_of())) == "802947fb3d0629fd250e78ee8a4492f6d30de02ac92fbe7bbf4ff884ba62907e"
+    assert hex(hmac(.Sha256, message(192).view_of(), message(0).view_of())) == "9ffd5f09d47754d246641925c15ff68401336b5ab82243bfed3283e01f944453"
+    assert hex(hmac(.Sha256, message(192).view_of(), message(1).view_of())) == "422caca30ae62a9ed6f84d835308fff08d269bd63071399e940c3a0c92b54d97"
+    assert hex(hmac(.Sha256, message(192).view_of(), message(64).view_of())) == "2b148e5d16ddbaa2e26e2ad20bbe9ea5d2a6d3ae7cdfd2807eb11bf92da83c77"
+    assert hex(hmac(.Sha256, message(192).view_of(), message(300).view_of())) == "393caed73fa43a121dd6627381c4d94795a57c27226b52fabf6d93b97ca4d7bf"
+}
+
+test "HMAC-Sha384 with keys around the block length, and empty input" {
+    assert hex(hmac(.Sha384, message(0).view_of(), message(0).view_of())) == "6c1f2ee938fad2e24bd91298474382ca218c75db3d83e114b3d4367776d14d3551289e75e8209cd4b792302840234adc"
+    assert hex(hmac(.Sha384, message(0).view_of(), message(1).view_of())) == "54fbff1973ec2cb84a4c4e2fe4efc492cc2e0b8d16854dadec1236eee6ce766d79ee981e4f0c4419e953e99ba118c54a"
+    assert hex(hmac(.Sha384, message(0).view_of(), message(128).view_of())) == "9225b50f9629d8e814f18eec2513c5b9623622174236312a65454153c7e180386b30955cc81abb2805e79c60c0025dc7"
+    assert hex(hmac(.Sha384, message(0).view_of(), message(300).view_of())) == "f99c232c6bbbea22a9e058dcc67439e959b061df9c475216bbf33fafe6e5cbd0a1c831d63e7dc2cdf16d836e75ddc010"
+    assert hex(hmac(.Sha384, message(1).view_of(), message(0).view_of())) == "380c4c93cbbe3582b4e6c3027f9e3f57a33fc7f222b017dc3b287c6a812f75163a5042eea90f6d77558425bca4307274"
+    assert hex(hmac(.Sha384, message(1).view_of(), message(1).view_of())) == "b2495d5a2024ff9af56c538de5138185ee4af9c3d758ed6d481821f25a2470ee24c0ea3be799e78f6e715b17cba519ba"
+    assert hex(hmac(.Sha384, message(1).view_of(), message(128).view_of())) == "9de61a74c4bb07d22b291c13fe0aa1962b15bf7111850651b277b975d7c2714059d9ea1b70e4bad800c04b960f1b8854"
+    assert hex(hmac(.Sha384, message(1).view_of(), message(300).view_of())) == "184800bac06bb2f246d748df6a719eb56e048094a2c65eb7a9f4dadcc85f8355d490e56879944ce5a792d711fa12c9c3"
+    assert hex(hmac(.Sha384, message(48).view_of(), message(0).view_of())) == "c9e5161950995c673030d3c946c45ba00cc6f89a18ebbf8f2ac60258b8e08f7cb5cb667d5f52d4afca2f27481490d937"
+    assert hex(hmac(.Sha384, message(48).view_of(), message(1).view_of())) == "7fe9810dbdee06398e1a71a4e94b7a4ad616e7a6f614d4b18b360a8d9abd90b53184b67d8b39eecab77159bc188bba8e"
+    assert hex(hmac(.Sha384, message(48).view_of(), message(128).view_of())) == "5d2fa11a8fbf939323e61e8082f80453477b799c48062e9e97ddde7f0dc191d1fec3da12e4ee544ed9e214f4c8e815fb"
+    assert hex(hmac(.Sha384, message(48).view_of(), message(300).view_of())) == "8c7d0cd7833c5005679afc9ccf4fe9cb5d29a275549606b72f9534d3f7a1bf5ceb3e8dec9bf65c7fe6de8e4e6c6daa61"
+    assert hex(hmac(.Sha384, message(127).view_of(), message(0).view_of())) == "d37677e17d347a71ea3dba94b682b345a1e1c3106ef58fc8e1866732cfd37d8312f370b3fb05578bfae8ecf00a719589"
+    assert hex(hmac(.Sha384, message(127).view_of(), message(1).view_of())) == "a2012e2e76bec82a3cd86f81e229d0e8001f7b9f9bdc0d05926fa07ea970ac200c931171bdd6297f625b1297ca747811"
+    assert hex(hmac(.Sha384, message(127).view_of(), message(128).view_of())) == "8dcd322cccb04d70c3ea3b36a0de2dffeea78374098a2752568d24a9564ad838a9b4d366215fe66529f74c5b37d7e906"
+    assert hex(hmac(.Sha384, message(127).view_of(), message(300).view_of())) == "3e271c45d61bf221860840c79e6a44e7fabf8b50fa9088f579a3b3bff59b56090db37fcf319e5c04eb6a466696ed1121"
+    assert hex(hmac(.Sha384, message(128).view_of(), message(0).view_of())) == "35094d4bf1d05cb66146163dcea8029dc0d59d2c343477dfcc119ee0f4792900e84a4802e945b9715d00b2d68be3898f"
+    assert hex(hmac(.Sha384, message(128).view_of(), message(1).view_of())) == "b66f04a2143db85f9210dd7d1d6a7dad37f88be9d198c0f32761bb4c1d32aab684a76b13b904643cbcd2dd8c64cc0f10"
+    assert hex(hmac(.Sha384, message(128).view_of(), message(128).view_of())) == "5ad6ae20709d10e665427731dfbfd83379815b8d7c066b769d824cc06844f944127b42f8238cee387d2f05a09f0d8285"
+    assert hex(hmac(.Sha384, message(128).view_of(), message(300).view_of())) == "44902bb1683889dd6ed8772a070f016b4e571f2cb5876b0410b6d52b15d09a07db3758072e6c8703576540ed3ac1b5a4"
+    assert hex(hmac(.Sha384, message(129).view_of(), message(0).view_of())) == "531a85e7ddbe5b4292efea96675843067184a7dd1a9e5fea4bbbc89b258dffa63c4287584f6c3b59f3860ec4e771c0bb"
+    assert hex(hmac(.Sha384, message(129).view_of(), message(1).view_of())) == "ff1c4443502a4d0b22afbcff0d2ade5262ef048a0f4a19b59ba31b5d2e369851ceef1d541ac93724cddf72a3a73cbf05"
+    assert hex(hmac(.Sha384, message(129).view_of(), message(128).view_of())) == "7f0101b5feedc62c707cc731bfabbc4704668dfb52205f07c5f3790eaf415b3d20a456e4af81509a9d2ff3016ee36500"
+    assert hex(hmac(.Sha384, message(129).view_of(), message(300).view_of())) == "53a548d2e2a6b2b1d869aad9940b2fcea40639a126b0887a263104822316695794788ff568d36a6d3592c7fdf440c5ca"
+    assert hex(hmac(.Sha384, message(384).view_of(), message(0).view_of())) == "4392f9e38c0d7ae9bae0b20fe8a41a8dd89fc7248d6f34fab107cc52d890e9ca313ab8e8ea748a5441f4e6ca39428717"
+    assert hex(hmac(.Sha384, message(384).view_of(), message(1).view_of())) == "c8cfa3bb4bb5bdd2fcc2204d92ab7fc339c3916bf3ed7b48f67bfc2ce90fab8e18dcd4f6638b9550d46dda01bbcc100d"
+    assert hex(hmac(.Sha384, message(384).view_of(), message(128).view_of())) == "6a63a2c32faf58b30f999ea60735bbb663733ea027c636aefc137f3bbecfede481b1979666de6e5b092d9858f5f51d42"
+    assert hex(hmac(.Sha384, message(384).view_of(), message(300).view_of())) == "d7eecaa7e2160c28e9263600145ea48ab2dfbd0107eadc9651c454d5274a9e84a8523755ee426201f7cfe5f044f014db"
+}
+
+test "HMAC-Sha512 with keys around the block length, and empty input" {
+    assert hex(hmac(.Sha512, message(0).view_of(), message(0).view_of())) == "b936cee86c9f87aa5d3c6f2e84cb5a4239a5fe50480a6ec66b70ab5b1f4ac6730c6c515421b327ec1d69402e53dfb49ad7381eb067b338fd7b0cb22247225d47"
+    assert hex(hmac(.Sha512, message(0).view_of(), message(1).view_of())) == "3301e30c1eb8da071278b49b0ea1fa6dee56963ad3279e84f1c0e3e3871761ccaacc315f655381fa42fcd531cd829e0c815ce1968b169c55174a4668f4749164"
+    assert hex(hmac(.Sha512, message(0).view_of(), message(128).view_of())) == "c4dac2551734b5f6d5f83760aae4e5da055c997d57562b10c340f8d6c57c5ffc9c09d8177e2cd81556a8a2e3ff5455111cee3d5471428616e12a8f70a894a10f"
+    assert hex(hmac(.Sha512, message(0).view_of(), message(300).view_of())) == "25da773f8dd79a36626faadc715b5b5ee35d688204029aa24d75d070dd7db2bcfa295337f52a309c9a7b07efe3ba652d516b51cca7a33a89b7753abcd3f502ea"
+    assert hex(hmac(.Sha512, message(1).view_of(), message(0).view_of())) == "c0090857ec6d9dfbb1637a4a2cca76750f183b9c85c692b95f1711cc1a6aba56713d06d36b43b195cb796104daf01fdcfe0548f25f5c6b367c7daa55cd747d0d"
+    assert hex(hmac(.Sha512, message(1).view_of(), message(1).view_of())) == "914a93f7d3b21d91e514e7e1a46f55e56ee0e1d8af6d071b03660474ab009a2226260efbe5f503a6d467c1787452c0314ce93917c2604fb757d39ba3c91fe80d"
+    assert hex(hmac(.Sha512, message(1).view_of(), message(128).view_of())) == "3ac6ce1e301a62a79d471a874f919fd74d8b82bd8d1d2680bc0ed5726c7cac10dab94c219c314b97e7aa633905e5b57d5dda261bb9804b098dfec1f64459f563"
+    assert hex(hmac(.Sha512, message(1).view_of(), message(300).view_of())) == "59fd3411e7a8c21ba620077f6ea7ec4178ef2ff0989ba34be96ff0f3cc1f548c7748510ed4e8380636be2c34ac1c271b4e889a2bdcbfae88f2038503c81f7972"
+    assert hex(hmac(.Sha512, message(64).view_of(), message(0).view_of())) == "318c9263f3ecb2ec58bcaea8c26484986237f9c2e24d5226200e8bf64cee6c6f651733d0183a49adcb7f8bdb2cfa5e2fa91fd1cc1172493f41f1cd94e40e06c7"
+    assert hex(hmac(.Sha512, message(64).view_of(), message(1).view_of())) == "a0e06446b74b1a30deb1acaaa50058e6dfdce13ae66502d5e4f2c596e53e33007321910423b053614ce55ad7967e14b70544a9df94d4f0b5ec4d18fd62db4b83"
+    assert hex(hmac(.Sha512, message(64).view_of(), message(128).view_of())) == "6be35b282f6d9e9b2242891abb75c5f3a8aacb8d694f7e0d83a6c90546dfc8473eafca7911f06cb00a0ecf193914f8c05c4131b29ba347f52d890d0b07c6260c"
+    assert hex(hmac(.Sha512, message(64).view_of(), message(300).view_of())) == "48906f99307472e91384d83df5f89c6c0d5be62b5393d439c9ee58848eb7a94c4f3fc0773b4c2b9f2982a96ca35a9fd5e450ffd93dcb7e30603a0f7658d5a8a2"
+    assert hex(hmac(.Sha512, message(127).view_of(), message(0).view_of())) == "79addb6fe6fa8e6b9ffcbd7a830a7236f6bbb441f9953274151bc336a2293b9f976a5ce03e62b2423b62865247ef473d917d5f7b92322719df098dacf05b4495"
+    assert hex(hmac(.Sha512, message(127).view_of(), message(1).view_of())) == "17c7f5d4ddc642601f716b42aec9fc18d855b659b6d7612e3f967625dc923976cf1008ad0c4fc851c06621c91db01a92d616118396b87225673e8ff44d832f69"
+    assert hex(hmac(.Sha512, message(127).view_of(), message(128).view_of())) == "8e213a51909102c4c09e727db833fb6ecb4a6f4170332e73d121fe5a11c5f115aef6d07ef22e07dbdf0b641719b376c84ff53cfd2637cc496ce7438f101a4e77"
+    assert hex(hmac(.Sha512, message(127).view_of(), message(300).view_of())) == "711498815bc0baf3d8028e5004f73fe027fd9ed138f3f25d8d961c686379de4580ce4ef2ffb357eccf40e9eaa2115ff3cc67ada9bf470b0c9e22a13ddb9c06d6"
+    assert hex(hmac(.Sha512, message(128).view_of(), message(0).view_of())) == "1adf70893ae78b4251a50e4b8b66365ba88e5ee64986eca538f88ff5537cd4bd81a414a9e76fc0351373a6a710f17880940d8a1c728f053c442a73bffbfda438"
+    assert hex(hmac(.Sha512, message(128).view_of(), message(1).view_of())) == "11abea8fa1737d4113ff9941f935e3ca9f8e59b25467d48b10d22f472e5c0157d5b9f78320b5f6c8d38fd248e8f65441f0eb6f5c426e9819da7da3a4a4e39b79"
+    assert hex(hmac(.Sha512, message(128).view_of(), message(128).view_of())) == "8dda7a451f07875c859116e0f945d6527c6d47383dc53f09a67a688a98c37e4eec2de4049d75abf3eb4bdf2e234408d7326f16abf98e033e7d2563224b110be1"
+    assert hex(hmac(.Sha512, message(128).view_of(), message(300).view_of())) == "a50c29d506d303139b2cd14fa1d378753c3b2e917b46d9d199daad981ee3216302fca7c0481d49f0aa58a984680dfccd4f8d088955a4094f56bb27cbdd4842b2"
+    assert hex(hmac(.Sha512, message(129).view_of(), message(0).view_of())) == "b943793a9cdcb63bc3e294784ed6d1c3720e078ad9b86df0ed7deea85089e1747185aa9c56794a9b0bf9f76ed6625e7c87098a832baca02cf34ba05d8584cc2d"
+    assert hex(hmac(.Sha512, message(129).view_of(), message(1).view_of())) == "009f2cbf0b44ac2ac6f89e82c92be1797de7fdb92f66a9ccd8e2e4033b0e62ee4870d0acc4e1598eff6bed03689010ffdcddab19e65918808c7eb45a157c542f"
+    assert hex(hmac(.Sha512, message(129).view_of(), message(128).view_of())) == "32d486d743edb935e170f122e3ad1e7a7ad1502583e5eb3e4cdafbebbc55d91aa30623e0272da78d6fdbb10c131eb6898846137c1ce97f48e0e9c3e6258f61f2"
+    assert hex(hmac(.Sha512, message(129).view_of(), message(300).view_of())) == "b18562ec6c174ade17f0aeb493564714756eae7c68311e0c87f3f837dbc80e213d6e790871fed13af9a7dbf680a11666f67b468a68c22630f99153aed80fdf3c"
+    assert hex(hmac(.Sha512, message(384).view_of(), message(0).view_of())) == "31e135872d0c8b2d1ef7850189d409b21e8d98a8f974e5cd6c0a9da60e19560ababc8d3b243d37a21928a16fbd6443ed8c6e730a9f1807569499dac1aa70254f"
+    assert hex(hmac(.Sha512, message(384).view_of(), message(1).view_of())) == "88d85c2ec4c9dea2e2d4f36abc0632b2ab820e618f199ad2eff78e739da401f78cf9cad19063289ff54d75a97050f912774c0db9520bfee622a4243933fb67d3"
+    assert hex(hmac(.Sha512, message(384).view_of(), message(128).view_of())) == "dec3a378b8d8e7a8fda4000400420bd3fd216a876786cee2b615ce6f997bf0bb2d36d65bf1ae1a00243d765047f03664c420ce6f5602069ad0b32b1ecfd48608"
+    assert hex(hmac(.Sha512, message(384).view_of(), message(300).view_of())) == "88c85e88e8928f9f7b0854ae4f0bb1aaad1410e2c7ffef1a568f20b2c3dc975035236c59cc266323ffce39ad8ed0af9a976c8e8e71c1635ba4040e0576d80849"
+}
+
+test "HMAC: updates can be split, and a duplicate continues on its own" {
+    let key = message(40)
+    let data = message(300)
+    let whole = hex(hmac(.Sha256, key.view_of(), data.view_of()))
+    for cut in [0u64, 1, 63, 64, 65, 299, 300] {
+        let m = Hmac.new(.Sha256, key.view_of())
+        m.update(data.view_of()[0..cut])
+        let other = m.duplicate()
+        m.update(data.view_of()[cut..300])
+        other.update(data.view_of()[cut..300])
+        assert hex(m.finish()) == whole
+        assert hex(other.finish()) == whole
+    }
+}
+
+test "HKDF-Sha224, from one byte to the most allowed" {
+    assert hex(hkdf(.Sha224, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 1)?) == "02"
+    assert hex(hkdf(.Sha224, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 27)?) == "025394e023b28e1f77eb09668d52a9c8983353b0741f38765c2907"
+    assert hex(hkdf(.Sha224, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 28)?) == "025394e023b28e1f77eb09668d52a9c8983353b0741f38765c290705"
+    assert hex(hkdf(.Sha224, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 29)?) == "025394e023b28e1f77eb09668d52a9c8983353b0741f38765c290705eb"
+    assert hex(hkdf(.Sha224, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 56)?) == "025394e023b28e1f77eb09668d52a9c8983353b0741f38765c290705ebfb98977ff7e6b560b23fbe80240dfcb35cdaea241ae81c2f3f1a55"
+    assert hex(bsha2.sha256(hkdf(.Sha224, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 7140)?.view_of())) == "3e681690e2ed642766cd38d98dba90878ced11567f502fda1765b2da977af64f"
+    assert hex(hkdf(.Sha224, message(0).view_of(), message(22).view_of(), message(0).view_of(), 28)?) == "aca513ed96b3edccedd58496690d25bb6fb62b0f9fc8bb3895d09667"
+    assert hkdf(.Sha224, message(0).view_of(), message(1).view_of(), message(0).view_of(), 0)?.len() == 0
+}
+
+test "HKDF-Sha256, from one byte to the most allowed" {
+    assert hex(hkdf(.Sha256, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 1)?) == "8b"
+    assert hex(hkdf(.Sha256, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 31)?) == "8bbbb9db9b7b0be5d9dd1e1dde8d7e97ac39f90f3cde66f5cda592fb2a9986"
+    assert hex(hkdf(.Sha256, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 32)?) == "8bbbb9db9b7b0be5d9dd1e1dde8d7e97ac39f90f3cde66f5cda592fb2a99862d"
+    assert hex(hkdf(.Sha256, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 33)?) == "8bbbb9db9b7b0be5d9dd1e1dde8d7e97ac39f90f3cde66f5cda592fb2a99862d7b"
+    assert hex(hkdf(.Sha256, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 64)?) == "8bbbb9db9b7b0be5d9dd1e1dde8d7e97ac39f90f3cde66f5cda592fb2a99862d7b2fc766fa2801c92cedea052d97d0abf4a281b8bfa4678b9b1f2948ce99c21e"
+    assert hex(bsha2.sha256(hkdf(.Sha256, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 8160)?.view_of())) == "73d879f05319ce164a812630d2b7015d13498669106474491644325c97cf3adc"
+    assert hex(hkdf(.Sha256, message(0).view_of(), message(22).view_of(), message(0).view_of(), 32)?) == "0749763cda1f95ff487ca314d310929688250460e55caf912b05b4066869dbda"
+    assert hkdf(.Sha256, message(0).view_of(), message(1).view_of(), message(0).view_of(), 0)?.len() == 0
+}
+
+test "HKDF-Sha384, from one byte to the most allowed" {
+    assert hex(hkdf(.Sha384, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 1)?) == "a5"
+    assert hex(hkdf(.Sha384, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 47)?) == "a5701443679b9f3565489e56ee53e3464b052211c418005a9b8ac63f85da4c5c5b8f708b01edc0fcc365f0e7de45f5"
+    assert hex(hkdf(.Sha384, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 48)?) == "a5701443679b9f3565489e56ee53e3464b052211c418005a9b8ac63f85da4c5c5b8f708b01edc0fcc365f0e7de45f537"
+    assert hex(hkdf(.Sha384, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 49)?) == "a5701443679b9f3565489e56ee53e3464b052211c418005a9b8ac63f85da4c5c5b8f708b01edc0fcc365f0e7de45f5377a"
+    assert hex(hkdf(.Sha384, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 96)?) == "a5701443679b9f3565489e56ee53e3464b052211c418005a9b8ac63f85da4c5c5b8f708b01edc0fcc365f0e7de45f5377abb6e41541ca479deeed1a57cdb4e85644ad33b9ec42454319c066b3c29186d05cd5a258a6d2361ee45aa9a7b496694"
+    assert hex(bsha2.sha256(hkdf(.Sha384, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 12240)?.view_of())) == "fdfe0127df228b366c67bbacd1801ea4d8c1207e03a5283ee83816b72f7c06aa"
+    assert hex(hkdf(.Sha384, message(0).view_of(), message(22).view_of(), message(0).view_of(), 48)?) == "c018685bfefd7ed818f150b8900b5c5635a5366d24f7e36befb7285e09e87e6b13d45ec535ce0d17a6739485d4167663"
+    assert hkdf(.Sha384, message(0).view_of(), message(1).view_of(), message(0).view_of(), 0)?.len() == 0
+}
+
+test "HKDF-Sha512, from one byte to the most allowed" {
+    assert hex(hkdf(.Sha512, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 1)?) == "6e"
+    assert hex(hkdf(.Sha512, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 63)?) == "6ef2dc808afa9cf0881f7afa909899f668b67b81a6feadb8a4ee8fcac43cb65a9ad30bf8e3ecde740bb0e4d9a21c51b5190e6c5cc28877f65a34b425635371"
+    assert hex(hkdf(.Sha512, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 64)?) == "6ef2dc808afa9cf0881f7afa909899f668b67b81a6feadb8a4ee8fcac43cb65a9ad30bf8e3ecde740bb0e4d9a21c51b5190e6c5cc28877f65a34b425635371d0"
+    assert hex(hkdf(.Sha512, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 65)?) == "6ef2dc808afa9cf0881f7afa909899f668b67b81a6feadb8a4ee8fcac43cb65a9ad30bf8e3ecde740bb0e4d9a21c51b5190e6c5cc28877f65a34b425635371d02c"
+    assert hex(hkdf(.Sha512, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 128)?) == "6ef2dc808afa9cf0881f7afa909899f668b67b81a6feadb8a4ee8fcac43cb65a9ad30bf8e3ecde740bb0e4d9a21c51b5190e6c5cc28877f65a34b425635371d02cc32277e09bb59318e4eba2a5aa7b2779cab3fc70cd87b55896e864bc5c84c51875e6311ea9eed1943eb8c930e5bb12ca133d89309fcc6b7596d61fea0ea322"
+    assert hex(bsha2.sha256(hkdf(.Sha512, message_k(13, 5, 1).view_of(), message_k(22, 3, 9).view_of(), message_k(10, 11, 2).view_of(), 16320)?.view_of())) == "c5312c075a09e3604c1ea779b5ceef7da5909a3b2eb7b0b4f410af847082cebc"
+    assert hex(hkdf(.Sha512, message(0).view_of(), message(22).view_of(), message(0).view_of(), 64)?) == "ebe8c32f907b661f8e1dba5e63773ed0ff4fd8ed15099e58c608a74635bc63ec6b5188fee5defdfe51f6da4cd4195e6dce35d50847a6f69cc421eaf53cb920bf"
+    assert hkdf(.Sha512, message(0).view_of(), message(1).view_of(), message(0).view_of(), 0)?.len() == 0
+}
+
+test "PBKDF2-Sha224, lengths around the digest and long passwords" {
+    assert hex(pbkdf2(.Sha224, message(8).view_of(), message(4).view_of(), 1, 28)?) == "2a2778aa2ecfc2ba8db39edb989b0e45502fac21f5fc25462196a946"
+    assert hex(pbkdf2(.Sha224, message(8).view_of(), message(4).view_of(), 2, 28)?) == "8e97dbee9c1621c79afa262510b2ab8acd3f05be3d3b54b1d38cad42"
+    assert hex(pbkdf2(.Sha224, message(8).view_of(), message(16).view_of(), 1000, 29)?) == "83f063c7f6e66ec729f07fc2a7fccb4250cc6b54701ca2ed60a8ddd2f3"
+    assert hex(pbkdf2(.Sha224, message(0).view_of(), message(0).view_of(), 1, 1)?) == "10"
+    assert hex(pbkdf2(.Sha224, message(65).view_of(), message(16).view_of(), 2, 27)?) == "55eb0ce968ba38046f30616ebb453aae143cb49f129ad3ec711e9e"
+    assert hex(pbkdf2(.Sha224, message(8).view_of(), message(65).view_of(), 3, 84)?) == "439ad6204492cb7e93ef90278621deb46b719a1fa970c8df2820569eb79ca0af392dc409086613529cac7662eff5fd0e053009d3e46b2637e0785d8626657d7dbe0027c390d9d160c30af1eb3f4766944855146a"
+}
+
+test "PBKDF2-Sha256, lengths around the digest and long passwords" {
+    assert hex(pbkdf2(.Sha256, message(8).view_of(), message(4).view_of(), 1, 32)?) == "5cc698a165e6623050a25919ebae8419b035250085135f274e9356f1a504f3e9"
+    assert hex(pbkdf2(.Sha256, message(8).view_of(), message(4).view_of(), 2, 32)?) == "e5ee8c5f0a138243fc051758154a24b505dc76a3a823eb01118550eddf1fdd1e"
+    assert hex(pbkdf2(.Sha256, message(8).view_of(), message(16).view_of(), 1000, 33)?) == "a3de8398fef71d94fab61c112307f035b382f5bb37800ce80135f8fae3e57224c2"
+    assert hex(pbkdf2(.Sha256, message(0).view_of(), message(0).view_of(), 1, 1)?) == "f7"
+    assert hex(pbkdf2(.Sha256, message(65).view_of(), message(16).view_of(), 2, 31)?) == "23eb7ddec551221d2eba4cc3e1103eb93ead648738ab36660da5bd74b7ea1b"
+    assert hex(pbkdf2(.Sha256, message(8).view_of(), message(65).view_of(), 3, 96)?) == "932473337a781b09d1bb7260bd0d76fdf2339754f2798fea1044fa7943373a0f20956b863a09cfde2e6943973a60960a13a27490c804b066ab031bcd98d6aa3714221371d85c5f7549113fa6a4830bc7dbfa87895a387ed5a990ad7b03d1c96f"
+}
+
+test "PBKDF2-Sha384, lengths around the digest and long passwords" {
+    assert hex(pbkdf2(.Sha384, message(8).view_of(), message(4).view_of(), 1, 48)?) == "6584c789036641c2979fcf9d942f19dd72a634493a0806f229b2618d8f14c796fdf82bdb610141914659650711ec26fa"
+    assert hex(pbkdf2(.Sha384, message(8).view_of(), message(4).view_of(), 2, 48)?) == "4c2fbf79f29dde10fff3e5849cd4ea58670d0b377f9478ff7f0058a7ac0fb0e965501aa8aae319303d12b42bcd4e4910"
+    assert hex(pbkdf2(.Sha384, message(8).view_of(), message(16).view_of(), 1000, 49)?) == "02fd606d6c67ab34aad09d9e2a2b5b0d5219cabe5bc18c5d89e4f99c8e7c0c60f976f734a295670a41895538a4d4f809a6"
+    assert hex(pbkdf2(.Sha384, message(0).view_of(), message(0).view_of(), 1, 1)?) == "4b"
+    assert hex(pbkdf2(.Sha384, message(129).view_of(), message(16).view_of(), 2, 47)?) == "2db914541e73c4f55ff7b2037dee7b51765646901ab81534b3098d1dc339094cedf1b9234fe1549c7d68d49b9e52e0"
+    assert hex(pbkdf2(.Sha384, message(8).view_of(), message(129).view_of(), 3, 144)?) == "54214a3bd6b6f00b967307e128239dd28d92ea686d7b1d26a12a05b5b5cdad048495f70efd5a15520aae45be119e02f7d91cd16bf7fd59c0c9a0a76fede5ec1b93a2841ba7cfebe24b59e25dfd8088caab332c188ebb66fa78ba926f259927663363f6f57a77dcf9191cdef186d74669f00b80a613802ebb381a269235257974768fba5a443d9e36fe2fd95630ab8809"
+}
+
+test "PBKDF2-Sha512, lengths around the digest and long passwords" {
+    assert hex(pbkdf2(.Sha512, message(8).view_of(), message(4).view_of(), 1, 64)?) == "5abd0988d6d6c4f516707b985579bcdbc25b3b8a8bed0d2a3d551a622f7545b8b80240dfead7a760c985855ddccd9db37a65e60ad14df079fd0b2f7d2fb5bc63"
+    assert hex(pbkdf2(.Sha512, message(8).view_of(), message(4).view_of(), 2, 64)?) == "523e2d4c8f0aa5037fdd91cf504b1265aa8bb983baa4b9932b8218f930e51004583274d41ec8ffb0aa2f5d1d451d52231347c5f3ee15a87bfd63711bdaf06b75"
+    assert hex(pbkdf2(.Sha512, message(8).view_of(), message(16).view_of(), 1000, 65)?) == "2e1761c6d523de0a9485d08c1995820fe2343b8f44159b508cb90a786a719188f33d2f97cab15916841432626a774aa3cf1351582da866a109b33871e850c51114"
+    assert hex(pbkdf2(.Sha512, message(0).view_of(), message(0).view_of(), 1, 1)?) == "6d"
+    assert hex(pbkdf2(.Sha512, message(129).view_of(), message(16).view_of(), 2, 63)?) == "6a3d9db97034541bef5b726de012afed4f11f8bbafc40545bf5469ae82863f2173f04bfd9d17be7c1467ea8083c8c05ab330c9c2f86bdd74ea5aa8dfece319"
+    assert hex(pbkdf2(.Sha512, message(8).view_of(), message(129).view_of(), 3, 192)?) == "68a4660749f088c585c3721e2dfba6c0f3e106afddad011c72e43eb0e8247bb151b575c4ff0b471b7061a68c47fcd2c67009810d65c144c68b85365eb744e4c7b5555d6acfcd8bfdbdd79c01f7101bdce0cd99f787e5ca0a8778e18062256331507f80a12810cf668b9e2d4fe040095c7f2fe7075d7c5c9d686980940a428bb79029d8dfeacc22f6e7bef5d039656f0053834f28a5a487c5befefc81e756049b8873a96d4f610cc564d76fe405af095622db3a2be9438f908e59ad09e81df0df"
+}
+
+test "PBKDF2: the RFC 7914 vector" {
+    assert hex(pbkdf2(.Sha256, std.bytes.of_str("passwd").view_of(), std.bytes.of_str("salt").view_of(), 1, 64)?) == "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783"
+}
+
+priv fn message_k(n: u64, k: u64, c: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * k + c) % 256).to_u8()) }
+    v
+}
+
+priv fn expand_refused(n: u64) -> bool {
+    let key = message(32)
+    try { hkdf_expand(.Sha256, key.view_of(), key.view_of(), n)? }.is_err()
+}
+
+priv fn pbkdf2_refused(iterations: u64, n: u64) -> bool {
+    let key = message(8)
+    try { pbkdf2(.Sha256, key.view_of(), key.view_of(), iterations, n)? }.is_err()
+}
+
+test "lengths and iteration counts out of range are refused, not trapped" {
+    assert !expand_refused(255 * 32)
+    assert expand_refused(255 * 32 + 1)
+    assert expand_refused(std.u64.MAX)
+    assert pbkdf2_refused(0, 32)
+    assert pbkdf2_refused(1, 0)
+    assert pbkdf2_refused(1, PBKDF2_MAX_LENGTH + 1)
+    assert pbkdf2_refused(1, std.u64.MAX)
+}

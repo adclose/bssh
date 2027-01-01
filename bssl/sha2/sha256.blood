@@ -113,6 +113,19 @@ pub fn Sha256.update(mut s: Sha256, data: [u8]) {
     }
 }
 
+/// A second state with the same input so far.
+pub fn Sha256.duplicate(s: Sha256) -> Sha256 {
+    let pending: Vec<u8> = Vec.with_capacity(64)
+    for x in s.pending.view_of() { pending.push(x) }
+    Sha256 { h: s.h, pending: pending, length: s.length, size: s.size }
+}
+
+/// Clears a state that will not be finished.
+pub fn Sha256.wipe(mut s: Sha256) {
+    std.mem.volatile_zero(mut s.pending)
+    std.mem.volatile_zero_slice(mut s.h[0..8])
+}
+
 /// The digest: 32 bytes, or 28 for SHA-224. Consumes the state.
 pub fn Sha256.finish(move s: Sha256) -> Vec<u8> {
     // The length in bits, as it was before padding.

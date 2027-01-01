@@ -3,7 +3,7 @@
 Two unofficial translations into [Blood](https://github.com/anomalyco/blood):
 
 - **bssh**, parts of OpenSSH: the rest of this file.
-- **bssl**, OpenSSL: just begun, with SHA-2 only. See [PORT-OPENSSL.md](PORT-OPENSSL.md).
+- **bssl**, OpenSSL: just begun, with SHA-2, HMAC, HKDF and PBKDF2. See [PORT-OPENSSL.md](PORT-OPENSSL.md).
 
 The repository was called `bssh`; old links still resolve.
 
