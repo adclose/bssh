@@ -311,8 +311,12 @@ pub fn crypto_p256_generate(mut sk: [u8], mut pk: [u8]) -> i32 needs { Entropy }
     status(ec_generate(false, mut sk, mut pk))
 }
 
-/// 0 if the peer's point is rejected.
+/// 0 if the peer's point is rejected; -1 if `sk` is no scalar or `pk` is not its public key.
 pub fn crypto_p256_shared(sk: [u8], pk: [u8], peer: [u8], mut out: [u8]) -> i32 {
     if sk.len != 32 || out.len != 32 || pk.len != 65 { return -1i32 }
+    let .Some(own) = bec.p256_public(sk) else { return -1i32 }
+    for i in 0..65u64 {
+        if own[i] != pk[i] { return -1i32 }
+    }
     if take(mut out, bec.p256_shared(sk, peer)) { 1i32 } else { 0i32 }
 }
