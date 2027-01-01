@@ -1,0 +1,212 @@
+// P-256 and P-384: ECDH and ECDSA, with the complete addition law of Renes, Costello and Batina (2015,
+// algorithm 4, a = -3), written for bssl.
+//
+// This is NOT a validated module, its timing has not been measured, and it has not been reviewed. The
+// source has no branch or index that depends on a secret; a compiler may still introduce one.
+//
+// Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
+
+namespace bec
+
+const P256_P: Modulus = Modulus {
+    n: [0xffffffff, 0xffffffff, 0xffffffff, 0x0, 0x0, 0x0, 0x1, 0xffffffff, 0x0, 0x0, 0x0, 0x0],
+    len: 8,
+    n0: 0x1,
+    r2: [0x3, 0x0, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff, 0xfffffffd, 0x4, 0x0, 0x0, 0x0, 0x0],
+    one: [0x1, 0x0, 0x0, 0xffffffff, 0xffffffff, 0xffffffff, 0xfffffffe, 0x0, 0x0, 0x0, 0x0, 0x0],
+}
+
+const P256_N: Modulus = Modulus {
+    n: [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x0, 0xffffffff, 0x0, 0x0, 0x0, 0x0],
+    len: 8,
+    n0: 0xee00bc4f,
+    r2: [0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239, 0xf3d95620, 0x66e12d94, 0x0, 0x0, 0x0, 0x0],
+    one: [0x39cdaaf, 0xc46353d, 0x58e8617b, 0x43190552, 0x0, 0x0, 0xffffffff, 0x0, 0x0, 0x0, 0x0, 0x0],
+}
+
+const P384_P: Modulus = Modulus {
+    n: [0xffffffff, 0x0, 0x0, 0xffffffff, 0xfffffffe, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff],
+    len: 12,
+    n0: 0x1,
+    r2: [0x1, 0xfffffffe, 0x0, 0x2, 0x0, 0xfffffffe, 0x0, 0x2, 0x1, 0x0, 0x0, 0x0],
+    one: [0x1, 0xffffffff, 0xffffffff, 0x0, 0x1, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0],
+}
+
+const P384_N: Modulus = Modulus {
+    n: [0xccc52973, 0xecec196a, 0x48b0a77a, 0x581a0db2, 0xf4372ddf, 0xc7634d81, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff],
+    len: 12,
+    n0: 0xe88fdc45,
+    r2: [0x19b409a9, 0x2d319b24, 0xdf1aa419, 0xff3d81e5, 0xfcb82947, 0xbc3e483a, 0x4aab1cc5, 0xd40d4917, 0x28266895, 0x3fb05b7a, 0x2b39bf21, 0xc84ee01],
+    one: [0x333ad68d, 0x1313e695, 0xb74f5885, 0xa7e5f24d, 0xbc8d220, 0x389cb27e, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0],
+}
+
+const P256_B: [u64; 12] = [0x29c4bddf, 0xd89cdf62, 0x78843090, 0xacf005cd, 0xf7212ed6, 0xe5a220ab, 0x4874834, 0xdc30061d, 0x0, 0x0, 0x0, 0x0]
+const P256_X: [u64; 12] = [0x18a9143c, 0x79e730d4, 0x5fedb601, 0x75ba95fc, 0x77622510, 0x79fb732b, 0xa53755c6, 0x18905f76, 0x0, 0x0, 0x0, 0x0]
+const P256_Y: [u64; 12] = [0xce95560a, 0xddf25357, 0xba19e45c, 0x8b4ab8e4, 0xdd21f325, 0xd2e88688, 0x25885d85, 0x8571ff18, 0x0, 0x0, 0x0, 0x0]
+const P384_B: [u64; 12] = [0x9d412dcc, 0x8118871, 0x7a4c32ec, 0xf729add8, 0x1920022e, 0x77f2209b, 0x94938ae2, 0xe3374bee, 0x1f022094, 0xb62b21f4, 0x604fbff9, 0xcd08114b]
+const P384_X: [u64; 12] = [0x49c0b528, 0x3dd07566, 0xa0d6ce38, 0x20e378e2, 0x541b4d6e, 0x879c3afc, 0x59a30eff, 0x64548684, 0x614ede2b, 0x812ff723, 0x299e1513, 0x4d3aadc2]
+const P384_Y: [u64; 12] = [0x4b03a4fe, 0x23043dad, 0x7bb4a9ac, 0xa1bfa8bf, 0x2e83b050, 0x8bade756, 0x68f4ffd9, 0xc6c35219, 0x3969a840, 0xdd800226, 0x5a15c5e9, 0x2b78abc2]
+
+priv struct Curve {
+    p: Modulus,
+    n: Modulus,
+    b: [u64; 12],
+    x: [u64; 12],
+    y: [u64; 12],
+    bytes: u64,
+}
+
+priv fn p256() -> Curve { Curve { p: P256_P, n: P256_N, b: P256_B, x: P256_X, y: P256_Y, bytes: 32 } }
+priv fn p384() -> Curve { Curve { p: P384_P, n: P384_N, b: P384_B, x: P384_X, y: P384_Y, bytes: 48 } }
+
+// Projective, coordinates in Montgomery form. The identity is (0 : 1 : 0).
+priv struct Point {
+    x: [u64; 12],
+    y: [u64; 12],
+    z: [u64; 12],
+}
+
+priv fn Curve.add(c: Curve, a: Point, q: Point) -> Point requires c.p.len >= 1 && c.p.len <= 12 {
+    let p = c.p
+    let t0 = mul(p, a.x, q.x)
+    let t1 = mul(p, a.y, q.y)
+    let t2 = mul(p, a.z, q.z)
+    let t3 = mul(p, add(p, a.x, a.y), add(p, q.x, q.y))
+    t3 = sub(p, t3, add(p, t0, t1))
+    let t4 = mul(p, add(p, a.y, a.z), add(p, q.y, q.z))
+    t4 = sub(p, t4, add(p, t1, t2))
+    let x3 = mul(p, add(p, a.x, a.z), add(p, q.x, q.z))
+    let y3 = sub(p, x3, add(p, t0, t2))
+    let z3 = mul(p, c.b, t2)
+    x3 = sub(p, y3, z3)
+    z3 = add(p, x3, x3)
+    x3 = add(p, x3, z3)
+    z3 = sub(p, t1, x3)
+    x3 = add(p, t1, x3)
+    y3 = mul(p, c.b, y3)
+    t1 = add(p, t2, t2)
+    t2 = add(p, t1, t2)
+    y3 = sub(p, sub(p, y3, t2), t0)
+    y3 = add(p, add(p, y3, y3), y3)
+    t0 = sub(p, add(p, add(p, t0, t0), t0), t2)
+    t1 = mul(p, t4, y3)
+    t2 = mul(p, t0, y3)
+    y3 = add(p, mul(p, x3, z3), t2)
+    x3 = sub(p, mul(p, t3, x3), t1)
+    z3 = add(p, mul(p, t4, z3), mul(p, t3, t0))
+    Point { x: x3, y: y3, z: z3 }
+}
+
+/// k P, every bit taking the same steps.
+priv fn Curve.times(c: Curve, k: [u64; 12], base: Point) -> Point requires c.p.len >= 1 && c.p.len <= 12 {
+    let r = Point { x: zero(), y: c.p.one, z: zero() }
+    for j in 0..32 * c.p.len {
+        let i = 32 * c.p.len - 1 - j
+        r = c.add(r, r)
+        let s = c.add(r, base)
+        let bit = (k[i / 32] >> (i % 32)) & 1
+        r = Point { x: choose(bit, s.x, r.x), y: choose(bit, s.y, r.y), z: choose(bit, s.z, r.z) }
+    }
+    r
+}
+
+priv fn Curve.generator(c: Curve) -> Point { Point { x: c.x, y: c.y, z: c.p.one } }
+
+/// The affine x and y, out of Montgomery form; nothing for the identity.
+priv fn Curve.affine(c: Curve, a: Point) -> Option<([u64; 12], [u64; 12])> requires c.p.len >= 1 && c.p.len <= 12 {
+    if is_zero(a.z) == 1 { return .None }
+    let zi = invert(c.p, a.z)
+    .Some((out_of(c.p, mul(c.p, a.x, zi)), out_of(c.p, mul(c.p, a.y, zi))))
+}
+
+/// An uncompressed point that is on the curve.
+priv fn Curve.parse(c: Curve, data: [u8]) -> Option<Point> requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 {
+    if data.len != 1 + 2 * c.bytes || data[0] != 4u8 { return .None }
+    let x = from_be(data[1..1 + c.bytes])
+    let y = from_be(data[1 + c.bytes..data.len])
+    if below(x, c.p.n) == 0 || below(y, c.p.n) == 0 { return .None }
+    let mx = into(c.p, x)
+    let my = into(c.p, y)
+    let three = add(c.p, add(c.p, mx, mx), mx)
+    let right = add(c.p, sub(c.p, mul(c.p, mul(c.p, mx, mx), mx), three), c.b)
+    if equal(mul(c.p, my, my), right) == 0 { return .None }
+    .Some(Point { x: mx, y: my, z: c.p.one })
+}
+
+/// A private scalar: exactly the size of the order, and in [1, n - 1].
+priv fn Curve.scalar(c: Curve, data: [u8]) -> Option<[u64; 12]> requires c.bytes <= 48 {
+    if data.len != c.bytes { return .None }
+    let k = from_be(data)
+    if is_zero(k) == 1 || below(k, c.n.n) == 0 { return .None }
+    .Some(k)
+}
+
+priv fn Curve.public(c: Curve, scalar: [u8]) -> Option<Vec<u8>> requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 {
+    let .Some(k) = c.scalar(scalar) else { return .None }
+    let .Some((x, y)) = c.affine(c.times(k, c.generator())) else { return .None }
+    std.mem.volatile_zero_slice(mut k[0..12])
+    let out: Vec<u8> = [4u8]
+    push_be(mut out, x, c.bytes)
+    push_be(mut out, y, c.bytes)
+    .Some(out)
+}
+
+/// The x coordinate of d Q.
+priv fn Curve.shared(c: Curve, scalar: [u8], peer: [u8]) -> Option<Vec<u8>> requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 {
+    let .Some(k) = c.scalar(scalar) else { return .None }
+    let .Some(q) = c.parse(peer) else { return .None }
+    let .Some((x, _)) = c.affine(c.times(k, q)) else { return .None }
+    std.mem.volatile_zero_slice(mut k[0..12])
+    let out: Vec<u8> = []
+    push_be(mut out, x, c.bytes)
+    .Some(out)
+}
+
+/// r || s. `nonce` must be secret, uniform and never used for another message; nothing comes back if it
+/// is not in range.
+priv fn Curve.sign(c: Curve, scalar: [u8], digest: [u8], nonce: [u8]) -> Option<Vec<u8>>
+    requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 && c.n.len >= 1 && c.n.len <= 12 {
+    if digest.len != c.bytes { return .None }
+    let .Some(d) = c.scalar(scalar) else { return .None }
+    let .Some(k) = c.scalar(nonce) else { return .None }
+    let .Some((x, _)) = c.affine(c.times(k, c.generator())) else { return .None }
+    let n = c.n
+    // x < p < 2 n and the digest is below 2 n, so one subtraction reduces each.
+    let r = reduce_once(n, x, 0)
+    let z = reduce_once(n, from_be(digest), 0)
+    let sum = add(n, into(n, z), mul(n, into(n, r), into(n, d)))
+    let s = out_of(n, mul(n, invert(n, into(n, k)), sum))
+    std.mem.volatile_zero_slice(mut d[0..12])
+    std.mem.volatile_zero_slice(mut k[0..12])
+    if is_zero(r) == 1 || is_zero(s) == 1 { return .None }
+    let out: Vec<u8> = []
+    push_be(mut out, r, c.bytes)
+    push_be(mut out, s, c.bytes)
+    .Some(out)
+}
+
+priv fn Curve.verify(c: Curve, public: [u8], digest: [u8], rs: [u8]) -> bool
+    requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 && c.n.len >= 1 && c.n.len <= 12 {
+    if digest.len != c.bytes || rs.len != 2 * c.bytes { return false }
+    let .Some(q) = c.parse(public) else { return false }
+    let .Some(r) = c.scalar(rs[0..c.bytes]) else { return false }
+    let .Some(s) = c.scalar(rs[c.bytes..rs.len]) else { return false }
+    let n = c.n
+    let w = invert(n, into(n, s))
+    let z = reduce_once(n, from_be(digest), 0)
+    let u1 = out_of(n, mul(n, into(n, z), w))
+    let u2 = out_of(n, mul(n, into(n, r), w))
+    let sum = c.add(c.times(u1, c.generator()), c.times(u2, q))
+    let .Some((x, _)) = c.affine(sum) else { return false }
+    equal(reduce_once(n, x, 0), r) == 1
+}
+
+/// The uncompressed public point of a P-256 private scalar.
+pub fn p256_public(scalar: [u8]) -> Option<Vec<u8>> { p256().public(scalar) }
+pub fn p256_shared(scalar: [u8], peer: [u8]) -> Option<Vec<u8>> { p256().shared(scalar, peer) }
+pub fn p384_public(scalar: [u8]) -> Option<Vec<u8>> { p384().public(scalar) }
+pub fn p384_shared(scalar: [u8], peer: [u8]) -> Option<Vec<u8>> { p384().shared(scalar, peer) }
+
+/// ECDSA over a 48-byte digest with a 48-byte nonce; see `Curve.sign` for what the nonce must be.
+pub fn p384_sign(scalar: [u8], digest: [u8], nonce: [u8]) -> Option<Vec<u8>> { p384().sign(scalar, digest, nonce) }
+pub fn p384_verify(public: [u8], digest: [u8], rs: [u8]) -> bool { p384().verify(public, digest, rs) }
