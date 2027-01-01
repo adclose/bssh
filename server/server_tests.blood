@@ -21,14 +21,14 @@ layer CodeUser(key: Vec<u8>): Auth {
     fn record(_user: [u8], _method: str, _outcome: Outcome) {}
 }
 
-priv fn ask_for_prompt(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+priv fn ask_for_prompt(mut p: Peer) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
     let m = auth_request("u", "keyboard-interactive")?
     m.put_cstring("")?
     m.put_cstring("")?
     send(mut p, m)?
 }
 
-priv fn answer(mut p: Peer, word: str) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+priv fn answer(mut p: Peer, word: str) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
     let m = message(MSG_USERAUTH_INFO_RESPONSE)?
     m.put_u32(1u32)?
     m.put_cstring(word)?
@@ -36,7 +36,7 @@ priv fn answer(mut p: Peer, word: str) needs { sshkey.Ossl, Auth, sshsftp.Storag
 }
 
 test "a key, then a code asked for by keyboard-interactive" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         provide { CodeUser(user.to_blob()?), sshsftp.MemoryStorage(0u32) } {
             let p = connect(host_key()?)?
@@ -65,7 +65,7 @@ test "a key, then a code asked for by keyboard-interactive" {
 }
 
 test "an answer nobody asked for ends the connection" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         provide { CodeUser(user.to_blob()?), sshsftp.MemoryStorage(0u32) } {
             let p = connect(host_key()?)?
@@ -115,7 +115,7 @@ struct Peer {
     failed: bool,
 }
 
-priv fn pump(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } {
+priv fn pump(mut p: Peer) needs { sshkey.Entropy, Auth, sshsftp.Storage } {
     loop {
         let up = p.t.take_output()
         if up.len() > 0 && !p.failed {
@@ -134,7 +134,7 @@ priv fn pump(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } {
     }
 }
 
-priv fn connect(host: sshkey.Key) -> Peer needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, sshtransport.TransportErr, bssh.SshErr } {
+priv fn connect(host: sshkey.Key) -> Peer needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { ConnErr, sshtransport.TransportErr, bssh.SshErr } {
     let t = sshtransport.Transport.client(host.to_blob()?)?
     let keys: Vec<sshkey.Key> = []
     keys.push(host.clone())
@@ -143,7 +143,7 @@ priv fn connect(host: sshkey.Key) -> Peer needs { sshkey.Ossl, Auth, sshsftp.Sto
     p
 }
 
-priv fn send(mut p: Peer, m: bssh.SshBuf) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+priv fn send(mut p: Peer, m: bssh.SshBuf) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
     p.t.send(m.ptr())?
     pump(mut p)
 }
@@ -161,7 +161,7 @@ priv fn expect(mut p: Peer, kind: u8) -> bssh.SshBuf fails { bssh.SshErr, std.No
     b
 }
 
-priv fn userauth_service(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+priv fn userauth_service(mut p: Peer) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
     let m = message(MSG_SERVICE_REQUEST)?
     m.put_cstring("ssh-userauth")?
     send(mut p, m)?
@@ -176,7 +176,7 @@ priv fn auth_request(user: str, method: str) -> bssh.SshBuf fails { bssh.SshErr 
     m
 }
 
-priv fn password(mut p: Peer, user: str, word: str) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+priv fn password(mut p: Peer, user: str, word: str) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
     let m = auth_request(user, "password")?
     m.put_u8(0u8)?
     m.put_cstring(word)?
@@ -184,7 +184,7 @@ priv fn password(mut p: Peer, user: str, word: str) needs { sshkey.Ossl, Auth, s
 }
 
 /// A publickey request. `session` is what gets signed, normally the real session id.
-priv fn publickey(mut p: Peer, user: str, key: sshkey.Key, session: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, sshkey.KeyErr } {
+priv fn publickey(mut p: Peer, user: str, key: sshkey.Key, session: [u8]) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, sshkey.KeyErr } {
     let blob = key.to_blob()?
     let m = auth_request(user, "publickey")?
     m.put_u8(1u8)?
@@ -203,7 +203,7 @@ priv fn failure(mut p: Peer) -> (Vec<u8>, u8) fails { bssh.SshErr, std.NotFound 
     (b.get_string()?, b.get_u8()?)
 }
 
-priv fn open_session(mut p: Peer, window: u32) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+priv fn open_session(mut p: Peer, window: u32) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
     let m = message(MSG_CHANNEL_OPEN)?
     m.put_cstring("session")?
     m.put_u32(7u32)?
@@ -220,7 +220,7 @@ priv fn channel(kind: u8) -> bssh.SshBuf fails { bssh.SshErr } {
     m
 }
 
-priv fn request(mut p: Peer, name: str, argument: str) -> bool needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+priv fn request(mut p: Peer, name: str, argument: str) -> bool needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
     let m = channel(MSG_CHANNEL_REQUEST)?
     m.put_cstring(name)?
     m.put_u8(1u8)?
@@ -232,7 +232,7 @@ priv fn request(mut p: Peer, name: str, argument: str) -> bool needs { sshkey.Os
     kind == MSG_CHANNEL_SUCCESS
 }
 
-priv fn data(mut p: Peer, bytes: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
+priv fn data(mut p: Peer, bytes: [u8]) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr } {
     let m = channel(MSG_CHANNEL_DATA)?
     m.put_string(bytes)?
     send(mut p, m)?
@@ -252,12 +252,12 @@ priv fn sftp_init() -> Vec<u8> fails { bssh.SshErr } {
     sftp(b)?
 }
 
-priv fn host_key() -> sshkey.Key needs { sshkey.Ossl } fails { sshkey.KeyErr, bssh.SshErr } {
+priv fn host_key() -> sshkey.Key needs { sshkey.Entropy } fails { sshkey.KeyErr, bssh.SshErr } {
     sshkey.Key.generate(.Mldsa44Ed25519)?
 }
 
 test "public key login, then sftp over the channel" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = sshkey.Key.generate(.Mldsa87P384)?
         let blob = user.to_blob()?
         provide { OneUser(blob.clone(), false), sshsftp.MemoryStorage(0u32) } {
@@ -302,7 +302,7 @@ test "public key login, then sftp over the channel" {
 }
 
 test "output waits for window, and resumes when it is given" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
             let p = connect(host_key()?)?
@@ -332,7 +332,7 @@ test "output waits for window, and resumes when it is given" {
 }
 
 test "a key that is not the user's, or a signature over the wrong session, is refused" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         let other = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
@@ -356,7 +356,7 @@ priv fn zeros32() -> Vec<u8> {
 }
 
 test "a chain needs both methods, in order" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         provide { OneUser(user.to_blob()?, true), sshsftp.MemoryStorage(0u32) } {
             let p = connect(host_key()?)?
@@ -378,7 +378,7 @@ test "a chain needs both methods, in order" {
 }
 
 test "too many failures end the connection, and so does changing user" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
             let p = connect(host_key()?)?
@@ -396,7 +396,7 @@ test "too many failures end the connection, and so does changing user" {
 }
 
 test "nothing is served before login" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
             for kind in [MSG_CHANNEL_OPEN, MSG_CHANNEL_DATA, MSG_GLOBAL_REQUEST] {
@@ -411,14 +411,14 @@ test "nothing is served before login" {
     }
 }
 
-priv fn logged_in(mut p: Peer) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
+priv fn logged_in(mut p: Peer) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { sshtransport.TransportErr, bssh.SshErr, std.NotFound } {
     userauth_service(mut p)?
     password(mut p, "u", PASSWORD)?
     let _ = expect(mut p, MSG_USERAUTH_SUCCESS)?
 }
 
 test "forwarding and second sessions are refused, and channel limits are enforced" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
             let p = connect(host_key()?)?
@@ -464,7 +464,7 @@ test "forwarding and second sessions are refused, and channel limits are enforce
 }
 
 test "arbitrary messages never trap" (seed: u64) {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         let host = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
@@ -496,21 +496,21 @@ test "arbitrary messages never trap" (seed: u64) {
 }
 
 /// Signs what the server asks for, as a separate signer would.
-priv fn sign_pending(mut p: Peer, host: sshkey.Key) -> bool needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, sshkey.KeyErr, bssh.SshErr } {
+priv fn sign_pending(mut p: Peer, host: sshkey.Key) -> bool needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { ConnErr, sshkey.KeyErr, bssh.SshErr } {
     let .Some(wanted) = p.s.signature_request() else { return false }
     assert wanted.host_key == host.to_blob()?
     let input = bssh.SshBuf.from(wanted.hash_input.view_of())?
     for _ in 0..4 { input.skip_string()? }
     assert input.get_string()? == wanted.host_key
     let hash: Vec<u8> = Vec.filled<u8>(32, 0u8)
-    assert sshkey.ossl_digest(256i32, wanted.hash_input.view_of(), mut hash) == 1i32
+    assert sshkey.crypto_digest(256i32, wanted.hash_input.view_of(), mut hash) == 1i32
     p.s.sign_reply(host.sign(hash.view_of())?)?
     p.s.feed([])?
     pump(mut p)
     true
 }
 
-priv fn connect_external(host: sshkey.Key) -> Peer needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, sshtransport.TransportErr, bssh.SshErr, sshkey.KeyErr } {
+priv fn connect_external(host: sshkey.Key) -> Peer needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { ConnErr, sshtransport.TransportErr, bssh.SshErr, sshkey.KeyErr } {
     let public = sshkey.Key.from_blob(host.to_blob()?)?
     let keys: Vec<sshkey.Key> = []
     keys.push(public)
@@ -520,7 +520,7 @@ priv fn connect_external(host: sshkey.Key) -> Peer needs { sshkey.Ossl, Auth, ss
 }
 
 test "a server without its private key waits for a signature, at first and at rekey" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let user = host_key()?
         let host = host_key()?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
@@ -540,7 +540,7 @@ test "a server without its private key waits for a signature, at first and at re
 }
 
 test "a signature that does not verify ends the connection" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let host = host_key()?
         provide { OneUser(host.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {
             let p = connect_external(host)?
@@ -552,7 +552,7 @@ test "a signature that does not verify ends the connection" {
 }
 
 test "a classical user key logs in only when the server allows it" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let allowed = sshkey.Algorithms { classical: true }
         let user = sshkey.Key.generate_with(.Ed25519, allowed)?
         provide { OneUser(user.to_blob()?, false), sshsftp.MemoryStorage(0u32) } {

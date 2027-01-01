@@ -394,7 +394,7 @@ W39/xY47LOlFe4dV7rOhhigSBebrI9/qRUNDZWygX4t1T+wqSdPKZ5EC
 "#
 
 /// Unwraps an `SSHSIG` signature and checks it over the data it covers.
-priv fn verify_sshsig(key: Key, armored: str, message: str) needs { Ossl } fails { KeyErr, bssh.SshErr } {
+priv fn verify_sshsig(key: Key, armored: str, message: str) needs { Entropy } fails { KeyErr, bssh.SshErr } {
     let b = bssh.SshBuf.new()
     b.b64tod(armored)?
     let magic = std.bytes.of_str("SSHSIG")
@@ -417,7 +417,7 @@ priv fn verify_sshsig(key: Key, armored: str, message: str) needs { Ossl } fails
     key.verify(sig, signed.ptr())?
 }
 
-priv fn from_openssh(pub_line: str, priv_file: str, sig: str) needs { Ossl } fails { KeyErr, bssh.SshErr } {
+priv fn from_openssh(pub_line: str, priv_file: str, sig: str) needs { Entropy } fails { KeyErr, bssh.SshErr } {
     let public = Key.from_line(pub_line)?
     let (private, comment) = Key.from_private_file(priv_file)?
     assert private.equal(public)
@@ -428,11 +428,11 @@ priv fn from_openssh(pub_line: str, priv_file: str, sig: str) needs { Ossl } fai
 }
 
 test "verifies an OpenSSH 10.7 ML-DSA-87 + P-384 signature" {
-    provide { Ossl } { from_openssh(OPENSSH_P384_PUB, OPENSSH_P384_PRIV, OPENSSH_P384_SIG)? }
+    provide { Entropy } { from_openssh(OPENSSH_P384_PUB, OPENSSH_P384_PRIV, OPENSSH_P384_SIG)? }
 }
 
 test "verifies an OpenSSH 10.7 ML-DSA-44 + Ed25519 signature" {
-    provide { Ossl } { from_openssh(OPENSSH_ED_PUB, OPENSSH_ED_PRIV, OPENSSH_ED_SIG)? }
+    provide { Entropy } { from_openssh(OPENSSH_ED_PUB, OPENSSH_ED_PRIV, OPENSSH_ED_SIG)? }
 }
 
 const OPENSSH_LOCKED: str = r#"-----BEGIN OPENSSH PRIVATE KEY-----
@@ -496,7 +496,7 @@ V00EO0m/nZRCiZuzC3IfccJSE=
 "#
 
 test "a passphrase-protected key from ssh-keygen (aes256-ctr)" {
-    provide { Ossl } {
+    provide { Entropy } {
         let refused: Option<(Key, Vec<u8>)> = try Key.from_private_file(OPENSSH_LOCKED)
         assert refused.is_none()
         let wrong: Option<(Key, Vec<u8>)> = try Key.from_encrypted_private_file(OPENSSH_LOCKED, "test-passphrasE")

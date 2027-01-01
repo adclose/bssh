@@ -1,8 +1,8 @@
-// Extra entropy from the machine's physical state, mixed into OpenSSL's generator before every
-// operation that draws randomness.
+// Random bytes: the operating system's (getentropy), XORed with SHAKE256 of a sample of the machine's
+// physical state.
 //
-// This only ever ADDS to what the operating system supplies. The samples are credited with zero
-// entropy, so a machine whose readings are predictable is exactly as strong as one without this file.
+// The sample only ever ADDS to what the operating system supplies: it is independent of the system's
+// bytes, so XORing it in cannot make them more predictable, however predictable the readings are.
 
 namespace sshkey
 
@@ -20,19 +20,19 @@ priv fn put(mut pool: Vec<u8>, x: u64) {
     }
 }
 
-priv fn clock(id: i32) -> Timespec needs { Ossl } {
+priv fn clock(id: i32) -> Timespec needs { Entropy } {
     let t = Timespec { sec: 0, nsec: 0 }
-    if Ossl.clock_gettime(id, mut t) != 0 { t = Timespec { sec: 0, nsec: 0 } }
+    if Entropy.clock_gettime(id, mut t) != 0 { t = Timespec { sec: 0, nsec: 0 } }
     t
 }
 
-priv fn ticks() -> u64 needs { Ossl } {
+priv fn ticks() -> u64 needs { Entropy } {
     let t = clock(CLOCK_MONOTONIC_RAW)
     t.sec.to_u64().wrapping_mul(1000000000).wrapping_add(t.nsec.to_u64())
 }
 
 /// How long cache-unfriendly memory accesses take.
-priv fn memory_timing(mut pool: Vec<u8>) needs { Ossl } {
+priv fn memory_timing(mut pool: Vec<u8>) needs { Entropy } {
     let area: Vec<u8> = Vec.filled(1 << 16, 0u8)
     let at = 0u64
     for _ in 0..64u64 {
@@ -45,15 +45,15 @@ priv fn memory_timing(mut pool: Vec<u8>) needs { Ossl } {
     }
 }
 
-priv fn scheduler_timing(mut pool: Vec<u8>) needs { Ossl } {
+priv fn scheduler_timing(mut pool: Vec<u8>) needs { Entropy } {
     for _ in 0..16u64 {
         let start = ticks()
-        let _ = Ossl.sched_yield()
+        let _ = Entropy.sched_yield()
         put(mut pool, ticks().wrapping_sub(start))
     }
 }
 
-priv fn clocks(mut pool: Vec<u8>) needs { Ossl } {
+priv fn clocks(mut pool: Vec<u8>) needs { Entropy } {
     // Wall, monotonic, process CPU and thread CPU time: the numbers differ between the systems.
     let mac = std.os.target() == .MacOs
     let ids: [i32; 4] = [
@@ -70,45 +70,40 @@ priv fn clocks(mut pool: Vec<u8>) needs { Ossl } {
 }
 
 /// CPU time, memory, page faults and context switches of this process.
-priv fn usage(mut pool: Vec<u8>) needs { Ossl } {
+priv fn usage(mut pool: Vec<u8>) needs { Entropy } {
     let u = Rusage { words: [0u64; 18] }
-    if Ossl.getrusage(0i32, mut u) == 0 {
+    if Entropy.getrusage(0i32, mut u) == 0 {
         for x in u.words { put(mut pool, x) }
     }
 }
 
-priv fn load(mut pool: Vec<u8>) needs { Ossl } {
+priv fn load(mut pool: Vec<u8>) needs { Entropy } {
     let l = LoadAvg { a: 0, b: 0, c: 0 }
-    let n = Ossl.getloadavg(mut l, 3i32)
+    let n = Entropy.getloadavg(mut l, 3i32)
     if n >= 1 { put(mut pool, l.a) }
     if n >= 2 { put(mut pool, l.b) }
     if n >= 3 { put(mut pool, l.c) }
 }
 
-priv fn free_memory(mut pool: Vec<u8>) needs { Ossl } {
+priv fn free_memory(mut pool: Vec<u8>) needs { Entropy } {
     if std.os.target() == .Linux {
-        let pages = Ossl.sysconf(SC_AVPHYS_PAGES)
+        let pages = Entropy.sysconf(SC_AVPHYS_PAGES)
         if pages >= 0 { put(mut pool, pages.to_u64()) }
     }
 }
 
-priv fn disk(mut pool: Vec<u8>) needs { Ossl } {
+priv fn disk(mut pool: Vec<u8>) needs { Entropy } {
     let s = StatVfs { words: [0u64; 32] }
-    if Ossl.statvfs(c"/", mut s) == 0 {
+    if Entropy.statvfs(c"/", mut s) == 0 {
         for x in s.words { put(mut pool, x) }
     }
 }
 
-/// Where the allocator put a new object, and the process id.
-priv fn layout(mut pool: Vec<u8>) needs { Ossl } {
-    if Ossl.OSSL_PARAM_BLD_new() is .Some(b) {
-        put(mut pool, b.raw)
-        Ossl.OSSL_PARAM_BLD_free(b)
-    }
-    put(mut pool, Ossl.getpid().to_u64())
+priv fn process(mut pool: Vec<u8>) needs { Entropy } {
+    put(mut pool, Entropy.getpid().to_u64())
 }
 
-priv fn sample(source: u64, mut pool: Vec<u8>) needs { Ossl } {
+priv fn sample(source: u64, mut pool: Vec<u8>) needs { Entropy } {
     if source == 0 {
         memory_timing(mut pool)
     } else if source == 1 {
@@ -124,16 +119,29 @@ priv fn sample(source: u64, mut pool: Vec<u8>) needs { Ossl } {
     } else if source == 6 {
         disk(mut pool)
     } else {
-        layout(mut pool)
+        process(mut pool)
     }
 }
 
-/// Samples a randomly chosen set of at least four sources. Returns how many were used, or -1 if the
-/// generator itself is not working.
-pub fn ossl_mix_physical() -> i32 needs { Ossl } {
+/// Fills `out` from the system's generator, which takes at most 256 bytes a call.
+priv fn system_bytes(mut out: [u8]) -> bool needs { Entropy } {
+    let chunk: Vec<u8> = Vec.filled(256, 0u8)
+    defer std.mem.volatile_zero(mut chunk)
+    let at = 0u64
+    while at < out.len {
+        if Entropy.getentropy(mut chunk) != 0 { return false }
+        let n = std.num.min(out.len - at, 256u64)
+        for i in 0..n { out[at + i] = chunk[i] }
+        at = at + n
+    }
+    true
+}
+
+/// A hash of a randomly chosen set of at least four sources, and how many there were.
+priv fn physical_sample() -> Option<(u64, Vec<u8>)> needs { Entropy } {
     let choice: Vec<u8> = Vec.filled(SOURCES, 0u8)
     defer std.mem.volatile_zero(mut choice)
-    if Ossl.RAND_priv_bytes(mut choice, 8i32) != 1 { return -1i32 }
+    if !system_bytes(mut choice) { return .None }
     let order: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
     let i = SOURCES - 1
     while i > 0 {
@@ -150,11 +158,43 @@ pub fn ossl_mix_physical() -> i32 needs { Ossl } {
     defer std.mem.volatile_zero(mut pool)
     for k in 0..count { sample(order[k], mut pool) }
     put(mut pool, ticks())
+    .Some((count, bsha2.sha512(pool.view_of())))
+}
 
-    let digest: Vec<u8> = Vec.filled(64, 0u8)
-    defer std.mem.volatile_zero(mut digest)
-    let n = Int { v: 0 }
-    if Ossl.EVP_Digest(pool.view_of(), mut digest, mut n, Ossl.EVP_sha512(), .None) != 1 || n.v != 64 { return -1i32 }
-    Ossl.RAND_add(digest.view_of(), 64i32, 0.0)
+/// XORs SHAKE256 of `seed` into `out`.
+priv fn whiten(mut out: [u8], seed: [u8]) {
+    let mask = bsha3.shake256(seed, out.len)
+    for i in 0..out.len { out[i] = out[i] ^ mask[i] }
+    std.mem.volatile_zero(mut mask)
+}
+
+/// Samples the machine once. Returns how many sources were used, or -1 if the system's generator is
+/// not working.
+pub fn crypto_mix_physical() -> i32 needs { Entropy } {
+    let .Some((count, digest)) = physical_sample() else { return -1i32 }
+    std.mem.volatile_zero(mut digest)
     count.to_u32().to_i32()
+}
+
+/// Random bytes for keys, nonces and salts. False, with `out` cleared, if they could not be had.
+priv fn random_bytes(mut out: [u8]) -> bool needs { Entropy } {
+    let found = physical_sample()
+    let .Some((_, digest)) = found else { return false }
+    defer std.mem.volatile_zero(mut digest)
+    if !system_bytes(mut out) {
+        std.mem.volatile_zero(mut out)
+        return false
+    }
+    whiten(mut out, digest.view_of())
+    true
+}
+
+/// For packet padding, which is encrypted and sent with every packet: the system's bytes mixed with the
+/// clock only.
+priv fn padding_bytes(mut out: [u8]) -> bool needs { Entropy } {
+    if !system_bytes(mut out) { return false }
+    let now: Vec<u8> = Vec.with_capacity(8)
+    put(mut now, ticks())
+    whiten(mut out, now.view_of())
+    true
 }

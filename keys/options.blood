@@ -333,7 +333,7 @@ priv fn past_blanks(s: [u8], from: u64) -> u64 {
 }
 
 /// Reads an `authorized_keys` line. Comment and empty lines are an error.
-pub fn AuthorizedKey.parse(line: str) -> AuthorizedKey needs { Ossl } fails { KeyErr, bssh.SshErr, OptionErr } {
+pub fn AuthorizedKey.parse(line: str) -> AuthorizedKey needs { Entropy } fails { KeyErr, bssh.SshErr, OptionErr } {
     let s = std.bytes.of_str(line)
     let start = past_blanks(s, 0)
     if start >= s.len() || s[start] == '#' { bad("no key on this line")? }

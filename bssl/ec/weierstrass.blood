@@ -205,6 +205,8 @@ priv fn Curve.verify(c: Curve, public: [u8], digest: [u8], rs: [u8]) -> bool
 pub fn p256_public(scalar: [u8]) -> Option<Vec<u8>> { p256().public(scalar) }
 pub fn p256_shared(scalar: [u8], peer: [u8]) -> Option<Vec<u8>> { p256().shared(scalar, peer) }
 pub fn p384_public(scalar: [u8]) -> Option<Vec<u8>> { p384().public(scalar) }
+/// True if `public` is an uncompressed point on P-384.
+pub fn p384_on_curve(public: [u8]) -> bool { p384().parse(public) is .Some(_) }
 pub fn p384_shared(scalar: [u8], peer: [u8]) -> Option<Vec<u8>> { p384().shared(scalar, peer) }
 
 /// ECDSA over a 48-byte digest with a 48-byte nonce; see `Curve.sign` for what the nonce must be.
