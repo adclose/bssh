@@ -356,6 +356,7 @@ priv fn reverse(x: u64) -> u64 {
     (e << 32) | (e >> 32)
 }
 
+@derive(Copy)
 priv struct Ghash {
     h0: u64,
     h1: u64,
