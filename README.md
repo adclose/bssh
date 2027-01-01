@@ -97,6 +97,8 @@ not replace review by a person.
 
 All of these checks must pass before a merge into `main`; only an administrator can override them.
 A passing review check means the review ran, not that it found nothing.
+The reviews are skipped for forks, which GitHub counts as passing, so `AI reviews apply` fails for
+them: a pull request from a fork needs review by hand and an administrator's override.
 
 `FIPS verification` also runs daily. It checks that certificate #5586 is still Active on NIST's site
 and that its security policy names the version built here, then builds that version as the policy
