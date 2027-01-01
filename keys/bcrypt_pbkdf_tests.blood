@@ -23,3 +23,26 @@ test "bcrypt_pbkdf gives the keys the C gave" {
     assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 3u32, 48)? == "cc1db52f08dc020975ff3593a9dd6287f5d391edd43aa725eeb6a0d58f11e1c65ea1e012b69180504494b159a7c8b2c5"
     assert derived_hex(std.bytes.of_str("correct horse battery staple"), std.bytes.of_str("0123456789abcdef"), 2u32, 100)? == "4326570b18452b62c8519b193f24d460c1e8c60d0e37467e9b7b138b1d5822cf4df880d0ec67caa9663bc3d82ffa2f6ebeaebc69340d2353dea4edc2142cb5782cd96a6750c91f76a6d7ba709c6f0db16aebb5b715014c15fb80f45d64cf2637ac9a4fe9"
 }
+
+test "a key length that ends a block early, and a passphrase longer than one SHA-512 block" {
+    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 2u32, 67)? == "75783dcf09aff036554418eb8b58eddd337168124416834a96e5069d5ddec35ba65af7a5c6c33fc90fda520cb0af3354dadc7c9403453068f67634f858bbcec95f6d8e"
+    let long: Vec<u8> = Vec.filled(200, 120u8)
+    assert derived_hex(long, std.bytes.of_str("salt"), 2u32, 48)? == "584ff71654893db4439af19e5ebc2fe6834e8e761a335e4f57e7c88edd6844400403740a425175b2ae6c47ad99ce3af9"
+}
+
+priv fn kdf_refused(pass: u64, salt: u64, rounds: u32, n: u64) -> bool {
+    let p: Vec<u8> = Vec.filled(pass, 1u8)
+    let s: Vec<u8> = Vec.filled(salt, 1u8)
+    let key: Vec<u8> = Vec.filled(n, 7u8)
+    let failed = try { bcrypt_pbkdf(p.view_of(), s.view_of(), rounds, mut key)? }.is_err()
+    failed && key == Vec.filled(n, 7u8)
+}
+
+test "bcrypt_pbkdf refuses empty or oversized input and leaves the key alone" {
+    assert kdf_refused(1, 1, 0u32, 16)
+    assert kdf_refused(0, 1, 1u32, 16)
+    assert kdf_refused(1, 0, 1u32, 16)
+    assert kdf_refused(1, 1, 1u32, 0)
+    assert kdf_refused(1, 1, 1u32, 1025)
+    assert kdf_refused(1, (1 << 20) + 1, 1u32, 16)
+}

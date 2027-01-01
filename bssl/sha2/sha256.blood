@@ -37,7 +37,7 @@ pub struct Sha256 {
 pub fn Sha256.new() -> Sha256 {
     Sha256 {
         h: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
-        pending: [],
+        pending: Vec.with_capacity(64),
         length: 0,
         size: 32,
     }
@@ -46,7 +46,7 @@ pub fn Sha256.new() -> Sha256 {
 pub fn Sha256.new_224() -> Sha256 {
     Sha256 {
         h: [0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4],
-        pending: [],
+        pending: Vec.with_capacity(64),
         length: 0,
         size: 28,
     }
@@ -99,6 +99,7 @@ priv fn compress256(mut h: [u32; 8], block: [u8]) requires block.len == BLOCK256
     h[5] = h[5].wrapping_add(f)
     h[6] = h[6].wrapping_add(g)
     h[7] = h[7].wrapping_add(v)
+    std.mem.volatile_zero_slice(mut w[0..64])
 }
 
 pub fn Sha256.update(mut s: Sha256, data: [u8]) {
@@ -125,9 +126,10 @@ pub fn Sha256.finish(move s: Sha256) -> Vec<u8> {
     s.pending.resize_u8(BLOCK256 - 8, 0u8)
     for i in 0..8u64 { s.pending.push((bits >> (56 - i * 8)).to_u8()) }
     compress256(mut s.h, s.pending.view_of())
-    let out: Vec<u8> = []
+    let out: Vec<u8> = Vec.with_capacity(s.size)
     for i in 0..s.size { out.push((s.h[i / 4] >> (24 - (i % 4).to_u32() * 8)).to_u8()) }
     std.mem.volatile_zero(mut s.pending)
+    std.mem.volatile_zero_slice(mut s.h[0..8])
     out
 }
 
