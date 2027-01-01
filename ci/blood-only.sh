@@ -18,7 +18,7 @@ for f in $(git ls-files); do
     bad=1
 done
 # A package manifest must not compile anything else either.
-if grep -n 'c_sources' $(git ls-files '*package.blood'); then
+if grep -n -e 'c_sources' -- $(git ls-files '*package.blood'); then
     echo "a package compiles C" >&2
     bad=1
 fi

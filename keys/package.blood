@@ -5,8 +5,22 @@ Package {
     deps: [Dep { name: "bssh" }]
     ffi: .Some { value: Ffi {
         symbols: [
-            "EVP_*", "OSSL_*", "RAND_*", "BN_*",
-            "sched_yield", "clock_gettime", "getrusage", "getloadavg", "statvfs", "sysconf", "getpid",
+            "BN_bin2bn", "BN_bn2binpad", "BN_clear_free", "EVP_CIPHER_CTX_ctrl", "EVP_CIPHER_CTX_free",
+            "EVP_CIPHER_CTX_new", "EVP_CipherFinal_ex", "EVP_CipherInit_ex", "EVP_CipherUpdate",
+            "EVP_Digest", "EVP_DigestSign", "EVP_DigestSignInit_ex", "EVP_DigestVerify",
+            "EVP_DigestVerifyInit_ex", "EVP_MD_CTX_free", "EVP_MD_CTX_new", "EVP_PKEY_CTX_free",
+            "EVP_PKEY_CTX_new_from_name", "EVP_PKEY_CTX_new_from_pkey", "EVP_PKEY_CTX_set_params",
+            "EVP_PKEY_decapsulate", "EVP_PKEY_decapsulate_init", "EVP_PKEY_derive", "EVP_PKEY_derive_init",
+            "EVP_PKEY_derive_set_peer", "EVP_PKEY_encapsulate", "EVP_PKEY_encapsulate_init",
+            "EVP_PKEY_free", "EVP_PKEY_fromdata", "EVP_PKEY_fromdata_init", "EVP_PKEY_generate",
+            "EVP_PKEY_get_bn_param", "EVP_PKEY_get_octet_string_param", "EVP_PKEY_get_raw_private_key",
+            "EVP_PKEY_get_raw_public_key", "EVP_PKEY_keygen_init", "EVP_PKEY_new_raw_private_key_ex",
+            "EVP_PKEY_new_raw_public_key_ex", "EVP_PKEY_pairwise_check", "EVP_PKEY_public_check",
+            "EVP_aes_256_ctr", "EVP_aes_256_gcm", "EVP_sha256", "EVP_sha512", "OSSL_PARAM_BLD_free",
+            "OSSL_PARAM_BLD_new", "OSSL_PARAM_BLD_push_BN", "OSSL_PARAM_BLD_push_octet_string",
+            "OSSL_PARAM_BLD_push_utf8_string", "OSSL_PARAM_BLD_to_param", "OSSL_PARAM_free", "RAND_add",
+            "RAND_bytes", "RAND_priv_bytes", "clock_gettime", "getloadavg", "getpid", "getrusage",
+            "sched_yield", "statvfs", "sysconf",
         ]
         macos: Link { libs: ["crypto"], ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib"] }
         linux: Link { libs: ["crypto"] }
