@@ -179,7 +179,10 @@ pub fn crypto_mix_physical() -> i32 needs { Entropy } {
 /// Random bytes for keys, nonces and salts. False, with `out` cleared, if they could not be had.
 priv fn random_bytes(mut out: [u8]) -> bool needs { Entropy } {
     let found = physical_sample()
-    let .Some((_, digest)) = found else { return false }
+    let .Some((_, digest)) = found else {
+        std.mem.volatile_zero(mut out)
+        return false
+    }
     defer std.mem.volatile_zero(mut digest)
     if !system_bytes(mut out) {
         std.mem.volatile_zero(mut out)
@@ -192,7 +195,10 @@ priv fn random_bytes(mut out: [u8]) -> bool needs { Entropy } {
 /// For packet padding, which is encrypted and sent with every packet: the system's bytes mixed with the
 /// clock only.
 priv fn padding_bytes(mut out: [u8]) -> bool needs { Entropy } {
-    if !system_bytes(mut out) { return false }
+    if !system_bytes(mut out) {
+        std.mem.volatile_zero(mut out)
+        return false
+    }
     let now: Vec<u8> = Vec.with_capacity(8)
     put(mut now, ticks())
     whiten(mut out, now.view_of())
