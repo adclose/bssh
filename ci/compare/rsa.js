@@ -38,7 +38,7 @@ priv fn bytes(text: str) -> Vec<u8> {
 }
 
 // Signing is deterministic (PKCS#1 v1.5), so blinding does not change the output.
-priv fn one(): Vec<u8> {
+priv fn byte_one() -> Vec<u8> {
     let v = Vec.filled(1, 0u8)
     v[0] = 1u8
     v
@@ -83,10 +83,10 @@ for (const bits of [2048, 3072, 4096]) {
     assert !verify_sha256(k, sample, bytes("${hx(sigLong)}").view_of())
     assert !verify_sha256(k, sample, bytes("${hx(sigN)}").view_of())
     // Signing (identity blinding) reproduces OpenSSL's value.
-    assert hex(sign_sha256(k, sample, one().view_of(), one().view_of())) == "${hx(theirs.shortsha256)}"
-    assert hex(sign_sha512(k, sample, one().view_of(), one().view_of())) == "${hx(theirs.shortsha512)}"
-    assert hex(sign_sha256(k, long.view_of(), one().view_of(), one().view_of())) == "${hx(theirs.longsha256)}"
-    assert hex(sign_sha512(k, long.view_of(), one().view_of(), one().view_of())) == "${hx(theirs.longsha512)}"
+    assert hex(sign_sha256(k, sample, byte_one().view_of(), byte_one().view_of())) == "${hx(theirs.shortsha256)}"
+    assert hex(sign_sha512(k, sample, byte_one().view_of(), byte_one().view_of())) == "${hx(theirs.shortsha512)}"
+    assert hex(sign_sha256(k, long.view_of(), byte_one().view_of(), byte_one().view_of())) == "${hx(theirs.longsha256)}"
+    assert hex(sign_sha512(k, long.view_of(), byte_one().view_of(), byte_one().view_of())) == "${hx(theirs.longsha512)}"
     // Real blinding gives the same signature, and a wrong r/r_inv pair is refused.
     let .Some(same) = sign_sha256(k, sample, bytes("${hx(be(r, k))}"), bytes("${hx(be(rInv, k))}")) else { assert false; return }
     assert hex(.Some(same.clone())) == "${hx(theirs.shortsha256)}"
@@ -94,7 +94,7 @@ for (const bits of [2048, 3072, 4096]) {
     // A public-only key verifies but cannot sign.
     let .Some(pubk) = Key.new_public(bytes("${n}"), bytes("${e}")) else { assert false; return }
     assert verify_sha256(pubk, sample, bytes("${hx(theirs.shortsha256)}").view_of())
-    assert sign_sha256(pubk, sample, one().view_of(), one().view_of()) is .None
+    assert sign_sha256(pubk, sample, byte_one().view_of(), byte_one().view_of()) is .None
 }
 `
   // One validation block, on the 2048-bit key only.
@@ -123,7 +123,7 @@ for (const bits of [2048, 3072, 4096]) {
     assert Key.new(n.view_of(), e.view_of(), bytes("${hx(longD)}")) is .None
     // A public key with an empty d verifies but cannot sign.
     let .Some(pubk) = Key.new_public(n.view_of(), e.view_of()) else { assert false; return }
-    assert sign_sha256(pubk, std.bytes.of_str("sample"), one().view_of(), one().view_of()) is .None
+    assert sign_sha256(pubk, std.bytes.of_str("sample"), byte_one().view_of(), byte_one().view_of()) is .None
 }
 `
   }
