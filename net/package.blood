@@ -1,0 +1,15 @@
+Package {
+    name: "sshnet"
+    version: "0.1.0"
+    caps: []
+    // No C symbols of its own.
+    ffi: .Some { value: Ffi { symbols: [] } }
+    test_caps: [.Net, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "bssh" }
+        Dep { name: "sshkey", allow_ffi: true }
+        Dep { name: "sshtransport", allow_ffi: true }
+        Dep { name: "sshsftp" }
+        Dep { name: "sshserver", allow_ffi: true }
+    ]
+}
