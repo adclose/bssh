@@ -1,7 +1,11 @@
 // X25519 (RFC 7748) and Ed25519 (RFC 8032), written for bssl.
 //
 // This is NOT a validated module, its timing has not been measured, and it has not been reviewed. The
-// source has no branch or index that depends on a secret; a compiler may still introduce one.
+// source has no branch or index that depends on a secret; a compiler may still introduce one. Working
+// values inside the group arithmetic are not all wiped.
+//
+// These are low-level primitives, like OpenSSL's. All but ML-KEM and ML-DSA are classical: bssh's
+// refusal of classical algorithms is at its SSH entry points, not here.
 //
 // Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
 
@@ -80,7 +84,12 @@ pub fn x25519(scalar: [u8], point: [u8]) -> Option<Vec<u8>> {
     x2 = choose(swap, x3, x2)
     z2 = choose(swap, z3, z2)
     let shared = out_of(FE, mul(FE, x2, invert(FE, z2)))
+    defer std.mem.volatile_zero_slice(mut shared[0..12])
     std.mem.volatile_zero_slice(mut k[0..12])
+    std.mem.volatile_zero_slice(mut x2[0..12])
+    std.mem.volatile_zero_slice(mut z2[0..12])
+    std.mem.volatile_zero_slice(mut x3[0..12])
+    std.mem.volatile_zero_slice(mut z3[0..12])
     if is_zero(shared) == 1 { return .None }
     let out: Vec<u8> = []
     push_le(mut out, shared, 32)
@@ -138,6 +147,15 @@ priv fn Ed.encode(a: Ed) -> Vec<u8> {
     let out: Vec<u8> = []
     push_le(mut out, y, 32)
     out
+}
+
+// True for the eight points whose order divides 8. Under such a public key one signature passes for
+// many messages, or for all of them.
+priv fn Ed.small(a: Ed) -> bool {
+    let b = a.add(a)
+    b = b.add(b)
+    b = b.add(b)
+    is_zero(b.x) == 1 && equal(b.y, b.z) == 1
 }
 
 /// A public key's point. Everything here is public. Non-canonical encodings are refused (RFC 8032).
@@ -218,6 +236,7 @@ pub fn ed25519_sign(seed: [u8], message: [u8]) -> Option<Vec<u8>> {
 pub fn ed25519_verify(public: [u8], message: [u8], signature: [u8]) -> bool {
     if public.len != 32 || signature.len != 64 { return false }
     let .Some(a) = decode(public) else { return false }
+    if a.small() { return false }
     let s = from_le(signature[32..64])
     if below(s, ORDER.n) == 0 { return false }
     let digest = hash3(signature[0..32], public, message)
