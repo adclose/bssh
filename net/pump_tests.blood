@@ -38,7 +38,7 @@ test "a client that closes, talks nonsense or stalls is let go" {
             let started = std.sys.Clock.now()
             assert run("SSH-2.0-slow\r\n", false, Limits { login_grace: 1 })? == .LoginTimedOut
             assert std.sys.Clock.now() - started >= 900_000_000u64
-            assert run("", false, Limits { login_grace: 0 })? == .LoginTimedOut
+            assert run("", true, Limits { login_grace: 0, idle: 0 })? == .Closed
         }
     }
 }
@@ -50,4 +50,23 @@ test "the gate admits only so many" {
     g.leave()
     assert g.enter()
     assert !g.enter()
+    for _ in 0..5 { g.leave() }
+    assert g.enter() && g.enter() && !g.enter()
+}
+
+test "a peer that stops reading does not hold a write" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        // Far more than the socket buffers hold.
+        let much = std.bytes.Bytes.zeroed(67108864u64)
+        let started = std.sys.Clock.now()
+        assert !send(server, much.view_of(), 1u64)
+        let spent = std.sys.Clock.now() - started
+        assert spent >= 900_000_000u64 && spent < 10_000_000_000u64
+    }
 }
