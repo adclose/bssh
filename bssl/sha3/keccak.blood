@@ -1,0 +1,157 @@
+// Translated to Blood from OpenSSL 3.5.9's crypto/sha/keccak1600.c and sha3.c. Unofficial: not part
+// of, or endorsed by, the OpenSSL Project.
+//
+// Copyright 2016-2024 The OpenSSL Project Authors. All Rights Reserved.
+//
+// Licensed under the Apache License 2.0 (the "License").  You may not use
+// this file except in compliance with the License.  You can obtain a copy
+// in the file LICENSE in the source distribution or at
+// https://www.openssl.org/source/license.html
+//
+// SHA-3 and SHAKE (FIPS 202). This is NOT a validated module. No branch or table index depends on the
+// data hashed, only on its length.
+
+namespace bsha3
+
+const ROUND_CONSTANTS: [u64; 24] = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+]
+
+// Rotation of lane x + 5y (the rho step).
+const RHO: [u64; 25] = [
+    0, 1, 62, 28, 27,
+    36, 44, 6, 55, 20,
+    3, 10, 43, 25, 39,
+    41, 45, 15, 21, 8,
+    18, 2, 61, 56, 14,
+]
+
+priv fn permute(mut a: [u64; 25]) {
+    let b: [u64; 25] = [0u64; 25]
+    let c: [u64; 5] = [0u64; 5]
+    for round in 0..24u64 {
+        // theta
+        for x in 0..5u64 { c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20] }
+        for x in 0..5u64 {
+            let d = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1u64)
+            for y in 0..5u64 { a[x + 5 * y] = a[x + 5 * y] ^ d }
+        }
+        // rho and pi
+        for x in 0..5u64 {
+            for y in 0..5u64 {
+                b[y + 5 * ((2 * x + 3 * y) % 5)] = a[x + 5 * y].rotate_left(RHO[x + 5 * y])
+            }
+        }
+        // chi
+        for y in 0..5u64 {
+            for x in 0..5u64 {
+                a[x + 5 * y] = b[x + 5 * y] ^ ((b[(x + 1) % 5 + 5 * y] ^ 0xffff_ffff_ffff_ffffu64) & b[(x + 2) % 5 + 5 * y])
+            }
+        }
+        // iota
+        a[0] = a[0] ^ ROUND_CONSTANTS[round]
+    }
+    std.mem.volatile_zero_slice(mut b[0..25])
+    std.mem.volatile_zero_slice(mut c[0..5])
+}
+
+/// A running SHA-3 or SHAKE: `update` any number of times, then `finish` once (SHA-3), or `squeeze`
+/// as often as wanted (SHAKE). No `update` after the first `squeeze`.
+pub struct Keccak {
+    priv a: [u64; 25],
+    priv rate: u64,
+    priv size: u64,
+    priv at: u64,
+    priv suffix: u8,
+    priv squeezing: bool,
+}
+
+priv fn Keccak.with(rate: u64, size: u64, suffix: u8) -> Keccak {
+    Keccak { a: [0u64; 25], rate: rate, size: size, at: 0, suffix: suffix, squeezing: false }
+}
+
+pub fn Keccak.sha3_224() -> Keccak { Keccak.with(144, 28, 0x06u8) }
+pub fn Keccak.sha3_256() -> Keccak { Keccak.with(136, 32, 0x06u8) }
+pub fn Keccak.sha3_384() -> Keccak { Keccak.with(104, 48, 0x06u8) }
+pub fn Keccak.sha3_512() -> Keccak { Keccak.with(72, 64, 0x06u8) }
+pub fn Keccak.shake128() -> Keccak { Keccak.with(168, 32, 0x1fu8) }
+pub fn Keccak.shake256() -> Keccak { Keccak.with(136, 64, 0x1fu8) }
+
+priv fn Keccak.mix(mut k: Keccak, at: u64, byte: u8) requires at < 200 {
+    k.a[at / 8] = k.a[at / 8] ^ (byte.to_u64() << ((at % 8) * 8))
+}
+
+pub fn Keccak.update(mut k: Keccak, data: [u8]) requires !k.squeezing {
+    for x in data {
+        k.mix(k.at, x)
+        k.at = k.at + 1
+        if k.at == k.rate {
+            permute(mut k.a)
+            k.at = 0
+        }
+    }
+}
+
+/// The next `n` bytes of output.
+pub fn Keccak.squeeze(mut k: Keccak, n: u64) -> Vec<u8> {
+    if !k.squeezing {
+        k.mix(k.at, k.suffix)
+        k.mix(k.rate - 1, 0x80u8)
+        permute(mut k.a)
+        k.at = 0
+        k.squeezing = true
+    }
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n {
+        if k.at == k.rate {
+            permute(mut k.a)
+            k.at = 0
+        }
+        out.push((k.a[k.at / 8] >> ((k.at % 8) * 8)).to_u8())
+        k.at = k.at + 1
+    }
+    out
+}
+
+/// Clears the state.
+pub fn Keccak.wipe(mut k: Keccak) {
+    std.mem.volatile_zero_slice(mut k.a[0..25])
+}
+
+/// The digest, at the length the constructor implies. Consumes and clears the state.
+pub fn Keccak.finish(move k: Keccak) -> Vec<u8> {
+    let out = k.squeeze(k.size)
+    k.wipe()
+    out
+}
+
+priv fn one_shot(move k: Keccak, data: [u8]) -> Vec<u8> {
+    k.update(data)
+    k.finish()
+}
+
+pub fn sha3_224(data: [u8]) -> Vec<u8> { one_shot(Keccak.sha3_224(), data) }
+pub fn sha3_256(data: [u8]) -> Vec<u8> { one_shot(Keccak.sha3_256(), data) }
+pub fn sha3_384(data: [u8]) -> Vec<u8> { one_shot(Keccak.sha3_384(), data) }
+pub fn sha3_512(data: [u8]) -> Vec<u8> { one_shot(Keccak.sha3_512(), data) }
+
+pub fn shake128(data: [u8], n: u64) -> Vec<u8> {
+    let k = Keccak.shake128()
+    k.update(data)
+    let out = k.squeeze(n)
+    k.wipe()
+    out
+}
+
+pub fn shake256(data: [u8], n: u64) -> Vec<u8> {
+    let k = Keccak.shake256()
+    k.update(data)
+    let out = k.squeeze(n)
+    k.wipe()
+    out
+}
