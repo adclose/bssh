@@ -1,7 +1,7 @@
 Do a security review of a pull request to an SSH and SFTP library. Read README.md and PORT.md first.
 Head your answer "Security review". Check in particular:
 
-- Memory safety and error paths where Blood calls libcrypto (keys/ffi.blood, ossl.blood, entropy.blood): every length checked before C sees a buffer, declarations matching C, handles freed once, secrets wiped, buffers alive while C holds them.
+- The cryptography in bssl/ and its use in keys/crypto.blood: correctness against the standard, secret-dependent branches or indexes, unchecked inputs, secrets left in memory, and the random generator (keys/entropy.blood, whose foreign calls are in keys/ffi.blood).
 - Traps (out-of-bounds index, arithmetic overflow) reachable from network or file input.
 - Authentication bypass, state machine and downgrade errors.
 - Algorithms: classical algorithms must stay refused unless the caller passes

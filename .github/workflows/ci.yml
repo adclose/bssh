@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Install build tools
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends clang libssl-dev libc6-dev curl ca-certificates git xz-utils openssl python3 >/dev/null
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends clang libc6-dev curl ca-certificates git xz-utils python3 >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: Install Blood
@@ -41,7 +41,7 @@ jobs:
       - run: blood lint
       - name: Only Blood in the product
         run: sh ci/blood-only.sh
-      - run: sh keys/check-abi.sh /usr/include
+      - run: sh keys/check-abi.sh
 
   macos:
     name: macOS arm64
@@ -50,7 +50,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: brew install openssl
       - name: Install Blood
         run: |
           sh ci/install-blood.sh "$BLOOD_VERSION"
@@ -58,33 +57,20 @@ jobs:
       - run: blood test
       - run: blood check
       - run: blood lint
-      - run: sh keys/check-abi.sh "$(brew --prefix openssl)/include"
+      - run: sh keys/check-abi.sh
 
-  fips:
-    name: FIPS provider enforced
+  compare:
+    name: OpenSSL comparison
     runs-on: ubuntu-24.04-arm
     container: debian:trixie
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - name: Install build tools
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends clang libssl-dev libc6-dev curl ca-certificates git xz-utils openssl make perl >/dev/null
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends clang libc6-dev curl ca-certificates git xz-utils openssl python3 nodejs >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false, fetch-depth: 2 }
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /opt/fips
-          key: fips-${{ runner.arch }}-${{ hashFiles('ci/fips-setup.sh') }}
-      - run: sh ci/fips-setup.sh /opt/fips
+        with: { persist-credentials: false }
       - name: Install Blood
         run: |
           sh ci/install-blood.sh "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Take the expected FIPS failures from the base branch
-        if: github.event_name == 'pull_request'
-        run: |
-          git config --global --add safe.directory "$PWD"
-          list=$(mktemp)
-          git show HEAD^1:ci/fips-expected-failures.txt > "$list"
-          rm -rf ci/fips-expected-failures.txt
-          mv "$list" ci/fips-expected-failures.txt
-      - run: sh ci/fips-test.sh /opt/fips/openssl.cnf
+      - run: sh ci/compare/run.sh
