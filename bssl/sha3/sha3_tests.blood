@@ -1,0 +1,153 @@
+// Expected values come from Python's hashlib, checked against the openssl tool.
+
+namespace bsha3
+
+priv fn hex(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in data.view_of() {
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
+    }
+    out
+}
+
+priv fn message(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * 7 + 3) % 256).to_u8()) }
+    v
+}
+
+test "sha3_224 around every rate boundary" {
+    assert hex(sha3_224(message(0).view_of())) == "6b4e03423667dbb73b6e15454f0eb1abd4597f9a1b078e3f5b5a6bc7"
+    assert hex(sha3_224(message(1).view_of())) == "b740a3b446920772a10caf69736eb712d7dab3b380e7c1a2def19b7a"
+    assert hex(sha3_224(message(71).view_of())) == "a3e5308e10d6ee809f8536760bbf52469dab5169eb2a7b8ab4d0a63b"
+    assert hex(sha3_224(message(72).view_of())) == "a84dd5afcf2cadf543c08edeb1b8ca9f2a39a32a84009cde3110aaaf"
+    assert hex(sha3_224(message(73).view_of())) == "672493b75a3310746e5afbfbcddc05454ed6b4be530b62f35ee2ca53"
+    assert hex(sha3_224(message(103).view_of())) == "5ce32ebca716936296d5883903d9736a8f7c8ee28751cbc7cbca2668"
+    assert hex(sha3_224(message(104).view_of())) == "2cf6f6c5a46fb9af8eb5cbd32e094bc7a09f0b33fd1c87cbfdaa99c0"
+    assert hex(sha3_224(message(105).view_of())) == "5906c8b4b700f7446e6dea546d6dc1e0e671b864cf645614483059fa"
+    assert hex(sha3_224(message(135).view_of())) == "1020297b2062e4a80055cb9c8a8ca9645fe854fafa2c4aba3a5ca66b"
+    assert hex(sha3_224(message(136).view_of())) == "f3ed6ce9b05b8497549ffb0653305e08a1eee9f0b643db6991ffa264"
+    assert hex(sha3_224(message(137).view_of())) == "2deca7a9f2f78765132defcb91e4c58cc4182c2d9308ba28e4ee38bc"
+    assert hex(sha3_224(message(143).view_of())) == "173f9a33363959f396f98143846cdcf196c4b53b790ab7e87896dbef"
+    assert hex(sha3_224(message(144).view_of())) == "9f86e9419fb4b658c051ca35aaa2dca71c64797be6af09cbb466ae5d"
+    assert hex(sha3_224(message(145).view_of())) == "a147c15d032f4f45c3b2dbb44e7a886e6826834cfc78d9310d592e19"
+    assert hex(sha3_224(message(167).view_of())) == "def4168a18c0d537cd88aeba001de75d5712bb38afc18294317fd0d0"
+    assert hex(sha3_224(message(168).view_of())) == "439bd998facc325cfc6b6c5d4be3e8852f6ddaa1ae96739699bdb733"
+    assert hex(sha3_224(message(169).view_of())) == "c1f8ac7d37dc7526f68b8a1b4bdc91fc2ec9544c19e77ae76a734d03"
+    assert hex(sha3_224(message(500).view_of())) == "91a1f7a837ec34c4861e6fbfaa41e9a979148a418d4dc21e084201b2"
+}
+
+test "sha3_256 around every rate boundary" {
+    assert hex(sha3_256(message(0).view_of())) == "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+    assert hex(sha3_256(message(1).view_of())) == "e3ed56bd086d8958483a12734fa0ae7f5c8bb160ef9092c67e82ed9b19e4c7b2"
+    assert hex(sha3_256(message(71).view_of())) == "254f2ac1df8eae4233c0c2fe74a03331b856518800936943cdbe57d7d224f224"
+    assert hex(sha3_256(message(72).view_of())) == "f4bb95e698a2c13bd27f089f3762076daa40b629dc5d7ec53dbe163fca4a4bf3"
+    assert hex(sha3_256(message(73).view_of())) == "c610c3522f9423c2c706b1e26e532b121b67eb06c897d478ac6bb80ddbc8ae1f"
+    assert hex(sha3_256(message(103).view_of())) == "03b9845b5ca8eff8cc1f5adfe5d326774db062f0bb80383bcec6e4e634d94fe7"
+    assert hex(sha3_256(message(104).view_of())) == "69c910be9440424b1111a088e7f9f4f5716e6678c8a8e566e053d6cb65d31293"
+    assert hex(sha3_256(message(105).view_of())) == "ec4a284c4d6df4270b2c381c64133dc1990157d140613cfcfffdab239f6e2d0f"
+    assert hex(sha3_256(message(135).view_of())) == "d9dcf1f98e49a79b0643a9e68fef48079ff8777c5e7e7f93469ded65f192ac71"
+    assert hex(sha3_256(message(136).view_of())) == "743bd32e775ac7387a57d4d574c89ddef5ebcb08bb5cc6b88c55a27b5035cc45"
+    assert hex(sha3_256(message(137).view_of())) == "01d47e8d6dce6e3dcbf1baa6f845b6ace4ef74bd17da8176ecc49bc35dbe5d21"
+    assert hex(sha3_256(message(143).view_of())) == "fdf4813e7d7045d99327366cb028e81d3d422d013aa39cea622e8b16bdb13513"
+    assert hex(sha3_256(message(144).view_of())) == "461199c2ec9cbef1469a587fb4c05c1fb9d4b5bbac259817e0c87331bda30c5a"
+    assert hex(sha3_256(message(145).view_of())) == "7709bde914b0084e9e4d757a19915b19d442adbb2f4cc24d75af5f0f5b4f73cd"
+    assert hex(sha3_256(message(167).view_of())) == "684bf83317ea400f033de352516c168261086092de3a12b6478a20f870a18096"
+    assert hex(sha3_256(message(168).view_of())) == "a5a267be792383677005e1628c1c16a64e0c4e2c9ce096287d389c58706a86d1"
+    assert hex(sha3_256(message(169).view_of())) == "f7a2c4983e6cf26809daea869b625a0748da650270acad5d223be730bb700954"
+    assert hex(sha3_256(message(500).view_of())) == "00feda856f27ffba753868e7cf5aa894d13043e8db549eb94dff21cd61de7714"
+}
+
+test "sha3_384 around every rate boundary" {
+    assert hex(sha3_384(message(0).view_of())) == "0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004"
+    assert hex(sha3_384(message(1).view_of())) == "80fe0aa4889193dd2b9924e34d2170835a0731de3e299e70748c3906f4f0eba35d531e61e4eb318bf8bde6fe3de9436c"
+    assert hex(sha3_384(message(71).view_of())) == "3d3fc62c8617f0400959372bad3c9a7037180a41030fdb222155f4cac81358d8c981b15673461d000f9c714492c7c3bd"
+    assert hex(sha3_384(message(72).view_of())) == "9dbaa8e9380eb37b56147db9c374d4b67845756731aaafa31d6637715e32d7a5405d1b51cabe0df44b6a847476684999"
+    assert hex(sha3_384(message(73).view_of())) == "f155926106b264866c4a8ef41786610fe04efae9878e26a7a058aeba1ffe4e7b16ee6c8c6f26d5d4b9a490cf1e285c8e"
+    assert hex(sha3_384(message(103).view_of())) == "278a05f99eb8cce92583ed5cc7f0f1db39e15c6fe7eec3470d8faac66606dd9415eff75920fd39e03e08452c74aa3d76"
+    assert hex(sha3_384(message(104).view_of())) == "f89b2364b91de0445508314c65afc20664d0a3e01544d4e13e87d798ec341b07f146a3e71a5c1919e8061f733a8ffe4a"
+    assert hex(sha3_384(message(105).view_of())) == "aa637e2b76610e009335ce271afd9348f499e85239d86c220077827ab29d9975a0479d7a0ffa95bded7c3446b5bcd0b0"
+    assert hex(sha3_384(message(135).view_of())) == "4143a14ba7c5973d9e9bc20b7b53bde5cef330c8bfcd795bfc72fde07309175beaf2f390ed1d66312ce47633e4ceb234"
+    assert hex(sha3_384(message(136).view_of())) == "b78775c23ceb19ee61274146b8e83a7768c7d4e4872417b146e569d1c4507668c148196fb799ae1d97d312f41e140e69"
+    assert hex(sha3_384(message(137).view_of())) == "623dff354350f43641bb491ad1f159a667bad50d33f65e1e2d7ca9397b84263b5e391e6e194668b39b395116c044cda3"
+    assert hex(sha3_384(message(143).view_of())) == "a67979c36ceffc58dd22b7fd9810fbe61b31510accb70928db6e212e85d4e3dde05a3eed102e38784075ad31395f6e4f"
+    assert hex(sha3_384(message(144).view_of())) == "82268278d6a922fa5bae5ca2097c33d41a0beb87c396880c9633695e56bbafc23b47be66263a39bedfc1fbf23dc15fcf"
+    assert hex(sha3_384(message(145).view_of())) == "78aff68298ac3dfc086d7b75d4420db9f5d9db62a76e57ab3ac24c66e63eb9c7662c3a8e513b403ecb067d10819c52aa"
+    assert hex(sha3_384(message(167).view_of())) == "7bad87d3c19f8c60a55a586817efb773199eb93475b5368fc89cd45ee7b2d09b5635eefbdb4ce5d87db58d522416439c"
+    assert hex(sha3_384(message(168).view_of())) == "9408f3e509342452484d26fa1bc941470d3c3754748c8f317dd5a385d004321e34c7847a7f952682cb46808c4b862c59"
+    assert hex(sha3_384(message(169).view_of())) == "1988f5d21adad470ccfc735dd57bfe5a6e2a5469853aa878b42fcd1a5f1dbd9134ef8a0cf0260a14bec70ffc7ba8e265"
+    assert hex(sha3_384(message(500).view_of())) == "6cb689f94ccdca70268a534863cc72a9c82fae892dd98b46f8894f07b991ddc21f0cde9b8462834cb65cb9410f88de4f"
+}
+
+test "sha3_512 around every rate boundary" {
+    assert hex(sha3_512(message(0).view_of())) == "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26"
+    assert hex(sha3_512(message(1).view_of())) == "a63f9712aadceb0fe16f1881719a802294830fa1f7a0e58ff26a45a814309961c5007f43f4e224a82d3f538a6c8af7d87ec71fb6661bfac0dc0cd9367ddb04ce"
+    assert hex(sha3_512(message(71).view_of())) == "a02d5795bffd44cb0ac3cc3401ae89056b8017242eaf7e802033e974672ce7945811760c3b0d9578bc51bf90c364636ac87cda9b4f3e45620ea9c030421e9d86"
+    assert hex(sha3_512(message(72).view_of())) == "2ec0da5ff440c192d33033c4257eb39dcbd27edd7e41b5ac8db9daf13db501a2ef938151aaddd82f600335654f77512cbcc926ec5abb05b79282ec716d685618"
+    assert hex(sha3_512(message(73).view_of())) == "d26d1f9fc91b1d6c31405cc4a546f246fa7777f698d956c26a15170bccdd696aab3ee2e0597ee6f33bc7ac0336b1e4bfa0cc4355ab9faf8111cf27312640fd65"
+    assert hex(sha3_512(message(103).view_of())) == "3b9f0d6ecbddcc8ed50cae0ca6fa94b8ee81ed767dd5e338c810606286b45498273c21b43fb785ff4d2a485a6c08fa01f72f5699ff148e5ccdca6dcfa9550913"
+    assert hex(sha3_512(message(104).view_of())) == "9207a64941efcaa4f122ac167de4cf484171f1fdae6023796e922f01e36080e8aeb50cc3942c1b76c5ebd392a85736cd8c3a761054036075978bebb5c67ef257"
+    assert hex(sha3_512(message(105).view_of())) == "7892a09787eabe264ad515496e788d0dec37bd5d97163beeeca6df5cf628f7159377738a15051ed9c7c980cb81e06e688b6104631cbd2eed6ccb94ad138f78e2"
+    assert hex(sha3_512(message(135).view_of())) == "9e9d81e346cf9a62dc4bda518e4096db553188368da1535eaa441982b98d399c0c8f0136f987886b94d1770387e07b276660317ccb66884cc7427550b7780cd4"
+    assert hex(sha3_512(message(136).view_of())) == "62c81b78426786e5a5d431082d98857c7e6b1988fd721478386233be5c19731cea3944dc24e192fb976e422d8bd31524c35026e615ab54c31a58ab772abfe6d7"
+    assert hex(sha3_512(message(137).view_of())) == "3fd9dc45a7cdc291153d7b714ad68d824184c4166d2c980d41d5eaf9266e03892f965346361f62cb34404cfea6ea165dcdd8c34be99abdc9c500a1fedc315402"
+    assert hex(sha3_512(message(143).view_of())) == "d610c9973ce4c1f18ce6f7358279f05c02f0aec6dc704cc4fd4957dec3276950c55d59a9ce25025692ecdeb0ff6d7d527fe3a2614c52279fcf61fb39ade15ec7"
+    assert hex(sha3_512(message(144).view_of())) == "c6b8908e7b60f09ed38ffaf0ff9d6f3edd53ce3140076fc947bd3962c79c64d845d80b48f63b076dd7f4f0c360eb952dc940c99ed09a6fbdeabb51035b18e41d"
+    assert hex(sha3_512(message(145).view_of())) == "690001d79106dc9e4b2475e454689a0ee87d454084911cbf2db4135beedc67db48637cecfd492f570e2f6ef61223c76b6d59e93d0e0d8935ea22936c2f17a09c"
+    assert hex(sha3_512(message(167).view_of())) == "f630f6e4fb09197b8d2503268c3fa8c5e637d7c991b7ee79d7e12ba5cc6e53f27f62f643df5fd6d254f515bcbe687b6ab9e442ffbad82288f026d6cf0645ffc6"
+    assert hex(sha3_512(message(168).view_of())) == "460d5cc545a8c466031bb9002635167603da38b2496544508b5af2f123c33feb690a5b4c442ed89191687f0f1b9dddc7ff343f148f306f85c68e1ce3c8a68b8c"
+    assert hex(sha3_512(message(169).view_of())) == "6168dfb98a5dc4257914b2af383012d4202cbcd77afa316c62e5495b394496bd2ff411fab81c081d8f41de1c7e0273fbb3cf9a38d0892235ac60e5090c4d5904"
+    assert hex(sha3_512(message(500).view_of())) == "ab952b62599d04cf807bac57350e73aa5b2cb02d7bfd824dee3eb3e7d1af1ede50ac978db3a23d7a7ddde808931431b749208d197a1b69180c8858a86d088da5"
+}
+
+test "SHAKE128: input and output around the rate" {
+    assert hex(shake128(message(0).view_of(), 32)) == "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"
+    assert hex(shake128(message(167).view_of(), 32)) == "bb961bb015521037905f9baf69ce60dd3ba73f6ead09a559c8d8a85e10753bca"
+    assert hex(shake128(message(168).view_of(), 32)) == "d4f73f3b6c4b72d05f45ed1f80b5774409f9cf336fc202bffa42ac38a6d3fbee"
+    assert hex(shake128(message(169).view_of(), 32)) == "30454dd0f630ab1bb8fada554060d54012efdbb8e782d013f83a16af1282ca81"
+    assert hex(shake128(message(500).view_of(), 32)) == "bbc1fdc161528541eb49e76d887618b52c3abe36f7fe62a1ccbdc759905a4fc1"
+    assert hex(shake128(message(5).view_of(), 0)) == ""
+    assert hex(shake128(message(5).view_of(), 1)) == "9c"
+    assert hex(shake128(message(5).view_of(), 167)) == "9c8830aeab4c76accbab7a3e7e127aa522b2dcb0980b08696b8b75a59a4d9e8c2e03d30f69361e8c4b6b0e612d09e1d4de240002cfe33a20ae365dd982d1189ed4a815c980fd8b9de8d6c3327ed474b1a74514af48d94c73e4c261399322dc320760dab02bbaec7e67bc82b62c1dea5647496220ed61102e65b0014c4009f67581a0c8d09fec2e32400f234d65335a69d29a37828bca9493f88cc79e98abb6af8b58fe6cd8bd3c"
+    assert hex(shake128(message(5).view_of(), 168)) == "9c8830aeab4c76accbab7a3e7e127aa522b2dcb0980b08696b8b75a59a4d9e8c2e03d30f69361e8c4b6b0e612d09e1d4de240002cfe33a20ae365dd982d1189ed4a815c980fd8b9de8d6c3327ed474b1a74514af48d94c73e4c261399322dc320760dab02bbaec7e67bc82b62c1dea5647496220ed61102e65b0014c4009f67581a0c8d09fec2e32400f234d65335a69d29a37828bca9493f88cc79e98abb6af8b58fe6cd8bd3c17"
+    assert hex(shake128(message(5).view_of(), 169)) == "9c8830aeab4c76accbab7a3e7e127aa522b2dcb0980b08696b8b75a59a4d9e8c2e03d30f69361e8c4b6b0e612d09e1d4de240002cfe33a20ae365dd982d1189ed4a815c980fd8b9de8d6c3327ed474b1a74514af48d94c73e4c261399322dc320760dab02bbaec7e67bc82b62c1dea5647496220ed61102e65b0014c4009f67581a0c8d09fec2e32400f234d65335a69d29a37828bca9493f88cc79e98abb6af8b58fe6cd8bd3c1711"
+    assert hex(shake128(message(5).view_of(), 509)) == "9c8830aeab4c76accbab7a3e7e127aa522b2dcb0980b08696b8b75a59a4d9e8c2e03d30f69361e8c4b6b0e612d09e1d4de240002cfe33a20ae365dd982d1189ed4a815c980fd8b9de8d6c3327ed474b1a74514af48d94c73e4c261399322dc320760dab02bbaec7e67bc82b62c1dea5647496220ed61102e65b0014c4009f67581a0c8d09fec2e32400f234d65335a69d29a37828bca9493f88cc79e98abb6af8b58fe6cd8bd3c17119e288fbd30c9456cd621fa0a99831856eabb1260e70e02292e173c832e1f7dee32698d29f31676070ca9cb7ef44241edfe546bcfb410b01f19a56ff24eda8e657fbe5bc395bfc4d61426e6a96ba1261e2882691c049024b7bd5740845e544fe217835b76e2cc3654fef180844a241ee2e2fa7418eab5761c3987fe41c2e79e4a08464ca976875d0fee46e1a0a1c4f23af3e673b263c02ed1e95edd1abfd4b074caa0406526f4b8ef4b18dafdc92f8632e12b9545e97f04218fd71ce0754d9f71354358375ac9caa2f3192543fc8bdeb05b14cffc3994208ff70bc57319f2dc062fa25a3ce5fad23df01e1582936db22400dee1d0ce9a7697bbd4ed19f6bd874fad41556a83d7df98186fe5e7aed7c690c3f498090e1dd60e8a1ff87637f54775bc077d348b964b1a3846a42fe8d8ba9fbb714101317e5d29fb95b6094a13b9150a27e784c8927848a76ed63ae0642e3938818c90"
+}
+
+test "SHAKE256: input and output around the rate" {
+    assert hex(shake256(message(0).view_of(), 32)) == "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
+    assert hex(shake256(message(135).view_of(), 32)) == "0213fc98352f009fafdf8ee1ea36391485a85aa6f6c07a5cd81266d21eb17f9a"
+    assert hex(shake256(message(136).view_of(), 32)) == "c00f43811e5b4a38e14e3c06d8a5ce34115a19cd604ce5bac6c3823b76046d5c"
+    assert hex(shake256(message(137).view_of(), 32)) == "3c983983487bcbe74feba53b35bb1e05812379cb4116d9761f78d2ce3177866e"
+    assert hex(shake256(message(500).view_of(), 32)) == "14d563499d9deab236d01e126383860e3d50f05e713ce10c48143e24680084c6"
+    assert hex(shake256(message(5).view_of(), 0)) == ""
+    assert hex(shake256(message(5).view_of(), 1)) == "93"
+    assert hex(shake256(message(5).view_of(), 135)) == "93a07a00e06cebf68778cb0d7a6579aa6da31ef41c616cbb8efa53d26b1ba2b8de9e77f09149c9fa389c3f23dc9ba8c7a3f01f0d3dfe331a784d2e59b6fedada0af64c2deb0f8d1e599299c8ca93684dc6b8edf917e1f57617f7582ad17a069dedd7ecd3a845d7aec1ed36357022e79af96798e5d969a3a46fdee959c62d795bdd11cc9469f7de"
+    assert hex(shake256(message(5).view_of(), 136)) == "93a07a00e06cebf68778cb0d7a6579aa6da31ef41c616cbb8efa53d26b1ba2b8de9e77f09149c9fa389c3f23dc9ba8c7a3f01f0d3dfe331a784d2e59b6fedada0af64c2deb0f8d1e599299c8ca93684dc6b8edf917e1f57617f7582ad17a069dedd7ecd3a845d7aec1ed36357022e79af96798e5d969a3a46fdee959c62d795bdd11cc9469f7def6"
+    assert hex(shake256(message(5).view_of(), 137)) == "93a07a00e06cebf68778cb0d7a6579aa6da31ef41c616cbb8efa53d26b1ba2b8de9e77f09149c9fa389c3f23dc9ba8c7a3f01f0d3dfe331a784d2e59b6fedada0af64c2deb0f8d1e599299c8ca93684dc6b8edf917e1f57617f7582ad17a069dedd7ecd3a845d7aec1ed36357022e79af96798e5d969a3a46fdee959c62d795bdd11cc9469f7def644"
+    assert hex(shake256(message(5).view_of(), 413)) == "93a07a00e06cebf68778cb0d7a6579aa6da31ef41c616cbb8efa53d26b1ba2b8de9e77f09149c9fa389c3f23dc9ba8c7a3f01f0d3dfe331a784d2e59b6fedada0af64c2deb0f8d1e599299c8ca93684dc6b8edf917e1f57617f7582ad17a069dedd7ecd3a845d7aec1ed36357022e79af96798e5d969a3a46fdee959c62d795bdd11cc9469f7def6449abc95d9ae211679158f8278e00c24d0c89fc6c82854a9434dc86f79e223f93c23778550d11e309b143f8016b40bfef7431876ad46edf604ab87970e1b7ceb1fc1be5f8b93c2a9eb20e38920d9640c83c836052c1705b31ad5e0e0099798796d56c49e39b2dd98a48a6ff983e2e56990c5e8d4194a0b404f3c90c97a495a63de5df00c516d0c2ae72b0f0ff93c0436207723400247bc108222c5d76f1fedac007ab01ed145eeec37a23eba08c7b71e072778bfc558a508cf54adaff4e8b04bfdac8b5ad197e24ca819f0bdc79a8f8274d1ce6f29f68fd1597c33b68743fe8086d62c653b8b88b660948e084a4e3b346ed764f086279528beb77e0e8bbff31673610ccc7ba8f2b8b6bae916ed26ae39ac08d9041a"
+}
+
+test "absorbing and squeezing in pieces gives the same bytes" {
+    let data = message(600)
+    for step in [1u64, 7, 71, 136, 137, 599] {
+        let k = Keccak.shake256()
+        let at = 0u64
+        while at < 600 {
+            let end = std.num.min(at + step, 600u64)
+            k.update(data.view_of()[at..end])
+            at = end
+        }
+        let out: Vec<u8> = []
+        while out.len() < 400 {
+            for x in k.squeeze(std.num.min(step, 400 - out.len())).view_of() { out.push(x) }
+        }
+        assert hex(out) == "7229f74a92dc5cf747de4a559af0236bb2201f66ec0419fb485ac7f13c2bab021d3c389c0624d0f6525d9f661426b038602d066f41c0579b071cef8b08b22b40f1410ef1d6feb8f8abb58ab7292189015b4eec56a4917ee53da0f499420c27b9b49372e01c69ab7e00d6436eee594269ef37db4f1ce426174098a9f38528fc74cf9c86edc5dc449524bc5c9af5423d4250afe3adef9050f6d7a9cfc607dc3ccf072d13f7d28d8d023ad4fa2647858d6e9ff50edb0854f197fcf2f63a6a3c231ee1691f725c13cf30fd0e196d52abae84353dacbca279c1751115e0de71ba68686341a5c887da0bf9db39dd71735d0bc70f4bfeb6f7b1d5dd53f681541a557f9627ed09a7bed6ca067d50fc06690b92f8e33a73ee7eb5711efed235435091daf1915514ea1e295f25b56a54724fd9d4714ba694d28843f4da4f966837e6ee773ab3d6183e6c1ef9b454dde9a83df5bbdea4fdb30fd9ffab4d80f881ee50a9c88de1507294c7fb0736ed71b9d85f0cb7c66bc32248b097642d455eb1491232e827c10096262adab55b330fbda71127a151"
+        let s = Keccak.sha3_512()
+        s.update(data.view_of()[0..step])
+        s.update(data.view_of()[step..600])
+        assert hex(s.finish()) == "ca140d2cf141ab7137ab9d8bf5a375466d6a87a5b533fb01ac799a5d339e7cdccad3ac2703c797e94b050e8a7e9ccbd515e994aa41479b7d58568f69c2e29c6a"
+    }
+}
