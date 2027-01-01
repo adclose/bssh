@@ -3,13 +3,18 @@
 // Every path is walked one component at a time from the root's descriptor and no symbolic link is
 // ever followed, so nothing outside the root can be reached, even if the tree changes underneath.
 // This is stricter than OpenSSH in a chroot: links can be listed and removed, but not followed or
-// made. Names that are not UTF-8 are left out of listings.
+// made.
 
 namespace sshdisk
 
 const HANDLE_MAX: u64 = 256
 const READ_MAX: u64 = 262144
 const LINK_MAX: u64 = 4096
+/// Entries returned, and kernel bytes buffered, for one directory request.
+const BATCH_MAX: u64 = 100
+const CHUNK: u64 = 32768
+/// The largest file offset the system takes (`off_t`).
+const OFFSET_MAX: u64 = 9223372036854775807
 
 @derive(Copy)
 struct File {
@@ -21,11 +26,13 @@ struct File {
     priv ino: u64,
 }
 
+// An open directory, read a buffer at a time, so a large one costs no more memory than a small one.
 struct Listing {
     priv live: bool,
     priv id: u64,
-    priv entries: Vec<sshsftp.DirEntry>,
-    priv at: u64,
+    priv raw: i32,
+    priv cursor: std.os.DirCursor,
+    priv buf: std.bytes.Bytes,
 }
 
 struct Disk {
@@ -35,11 +42,15 @@ struct Disk {
     priv next: u64,
 }
 
+// As OpenSSH's `errno_to_portable`.
 priv fn status(e: std.os.Errno) -> sshsftp.StorageErr {
-    if e.code == std.os.ENOENT || e.code == std.os.ENOTDIR { return sshsftp.StorageErr.NoSuchFile }
-    if e.code == std.os.EACCES || e.code == std.os.EPERM || e.code == std.os.EROFS || e.code == std.os.ELOOP {
-        return sshsftp.StorageErr.PermissionDenied
+    let c = e.code
+    if c == std.os.ENOENT || c == std.os.ENOTDIR || c == std.os.EBADF || c == std.os.ELOOP {
+        return sshsftp.StorageErr.NoSuchFile
     }
+    if c == std.os.EPERM || c == std.os.EACCES || c == std.os.EROFS { return sshsftp.StorageErr.PermissionDenied }
+    if c == std.os.ENAMETOOLONG || c == std.os.EINVAL { return sshsftp.StorageErr.BadMessage }
+    if c == std.os.ENOSYS { return sshsftp.StorageErr.Unsupported }
     sshsftp.StorageErr.Failure
 }
 
@@ -175,7 +186,9 @@ priv fn Disk.open(mut d: Disk, path: [u8], flags: u32, mode: u32) -> u64 needs {
         fail sshsftp.StorageErr.Failure
     }
     // Only now that it is known to be a regular file.
-    if flags & sshsftp.FXF_TRUNC != 0u32 && write { truncate(raw, 0)? }
+    if flags & sshsftp.FXF_TRUNC != 0u32 && write {
+        try { truncate(raw, 0)? } catch { e => { shut(raw)?; fail e } }
+    }
     let id = d.next
     d.next += 1
     let file = File { live: true, id, raw, flags, dev: std.sys.stat_dev(st), ino: std.sys.stat_ino(st) }
@@ -184,6 +197,7 @@ priv fn Disk.open(mut d: Disk, path: [u8], flags: u32, mode: u32) -> u64 needs {
 }
 
 priv fn truncate(raw: i32, size: u64) needs { std.os.Libc } fails { sshsftp.StorageErr } {
+    if size > OFFSET_MAX { fail sshsftp.StorageErr.BadMessage }
     let fd = std.os.from_raw(raw)
     let r: Result<(), std.os.Errno> = try std.os.ftruncate(mut fd, size)
     let _ = std.os.into_raw(move fd)
@@ -198,6 +212,7 @@ priv fn Disk.close(mut d: Disk, id: u64) needs { std.os.Libc } fails { sshsftp.S
 
 priv fn Disk.read(d: Disk, id: u64, offset: u64, len: u64) -> Vec<u8> needs { std.os.Libc } fails { sshsftp.StorageErr } {
     let i = d.file(id)?
+    if offset > OFFSET_MAX { return [] }
     let out: Vec<u8> = Vec.filled(std.num.min(len, READ_MAX), 0u8)
     let fd = std.os.from_raw(d.files[i].raw)
     let n: Result<u64, std.os.Errno> = try fd.pread(mut out.items.slice_mut(0, out.len()), offset)
@@ -211,6 +226,7 @@ priv fn Disk.write(d: Disk, id: u64, offset: u64, data: [u8]) needs { std.os.Lib
     let i = d.file(id)?
     let raw = d.files[i].raw
     let append = d.files[i].flags & sshsftp.FXF_APPEND != 0u32
+    if !append && (offset > OFFSET_MAX || data.len > OFFSET_MAX - offset) { fail sshsftp.StorageErr.BadMessage }
     let done = 0u64
     while done < data.len {
         let at = if append { std.num.max(std.sys.stat_size(stat_raw(raw)?), 0i64).to_u64() } else { offset + done }
@@ -251,6 +267,8 @@ priv fn set(raw: i32, a: sshsftp.Attrs) needs { std.os.Libc } fails { sshsftp.St
 }
 
 priv fn Disk.setstat(d: Disk, path: [u8], a: sshsftp.Attrs, follow: bool) needs { std.os.Libc } fails { sshsftp.StorageErr } {
+    // The root's own permissions are not the client's to change.
+    if path.len == 1 { fail sshsftp.StorageErr.PermissionDenied }
     let st = lstat(d, path)?
     // A link's own attributes are left alone, and it is never followed.
     if kind(st) == sshsftp.S_IFLNK { fail sshsftp.StorageErr.PermissionDenied }
@@ -277,51 +295,47 @@ priv fn Disk.opendir(mut d: Disk, path: [u8]) -> u64 needs { std.os.Libc } fails
     let opened: Result<std.os.DirFd, std.os.Errno> = try up.open_dir_at_nofollow_bytes(leaf.view_of())
     up.close_quiet()
     let dir = try { opened? } catch { e => fail status(e) }
-    let names: Result<Vec<std.sys.DirEntry>, std.os.Errno> = try dir.list_dir()
-    let entries: Vec<sshsftp.DirEntry> = []
-    if names is .Ok(list) {
-        for entry in list {
-            let name: Vec<u8> = std.bytes.of_str(entry.name)
-            let st: Result<std.sys.CStat, std.os.Errno> = try dir.fstatat_bytes(name.view_of(), std.os.AT_SYMLINK_NOFOLLOW)
-            // Gone since it was listed: leave it out.
-            if st is .Ok(s) {
-                entries.push(sshsftp.DirEntry { name: name, attrs: attrs(s), links: std.sys.stat_nlink(s) })
-            }
-        }
-    }
-    let failed = names.is_err()
-    dir.close_quiet()
-    if failed { fail sshsftp.StorageErr.Failure }
     let id = d.next
     d.next += 1
-    let listing = Listing { live: true, id, entries, at: 0 }
+    let listing = Listing {
+        live: true, id, raw: dir.into_raw(), cursor: std.os.DirCursor.new(), buf: std.bytes.Bytes.new(),
+    }
     if slot == d.listings.len() { d.listings.push(listing) } else { d.listings[slot] = listing }
     id
 }
 
-priv fn Disk.readdir(mut d: Disk, id: u64, max: u64) -> Vec<sshsftp.DirEntry> fails { sshsftp.StorageErr } {
+priv fn Disk.listing(d: Disk, id: u64) -> u64 fails { sshsftp.StorageErr } {
     for i in 0..d.listings.len() {
-        if !d.listings[i].live || d.listings[i].id != id { continue }
-        let out: Vec<sshsftp.DirEntry> = []
-        while out.len() < max && d.listings[i].at < d.listings[i].entries.len() {
-            let k = d.listings[i].at
-            out.push(sshsftp.DirEntry {
-                name: d.listings[i].entries[k].name.clone(),
-                attrs: d.listings[i].entries[k].attrs,
-                links: d.listings[i].entries[k].links,
-            })
-            d.listings[i].at = k + 1
-        }
-        return out
+        if d.listings[i].live && d.listings[i].id == id { return i }
     }
     fail sshsftp.StorageErr.Failure
 }
 
-priv fn Disk.closedir(mut d: Disk, id: u64) {
+priv fn Disk.readdir(mut d: Disk, id: u64, max: u64) -> Vec<sshsftp.DirEntry> needs { std.os.Libc } fails { sshsftp.StorageErr } {
+    let i = d.listing(id)?
+    let out: Vec<sshsftp.DirEntry> = []
+    let dir = std.os.DirFd.from_raw(d.listings[i].raw)
+    while out.len() < std.num.min(max, BATCH_MAX) {
+        let next: Result<Option<std.os.RawDirent>, std.os.Errno> = try d.listings[i].cursor.next(dir, mut d.listings[i].buf, CHUNK)
+        let found = try { next? } catch { e => { let _ = dir.into_raw(); fail status(e) } }
+        let .Some(entry) = found else { break }
+        let name: Vec<u8> = d.listings[i].buf.view_of()[entry.name_off..entry.name_off + entry.name_len].to_vec()
+        let st: Result<std.sys.CStat, std.os.Errno> = try dir.fstatat_bytes(name.view_of(), std.os.AT_SYMLINK_NOFOLLOW)
+        // Gone since it was listed: leave it out.
+        if st is .Ok(s) {
+            out.push(sshsftp.DirEntry { name: name, attrs: attrs(s), links: std.sys.stat_nlink(s) })
+        }
+    }
+    let _ = dir.into_raw()
+    out
+}
+
+priv fn Disk.closedir(mut d: Disk, id: u64) needs { std.os.Libc } {
     for i in 0..d.listings.len() {
         if d.listings[i].live && d.listings[i].id == id {
             d.listings[i].live = false
-            d.listings[i].entries = []
+            d.listings[i].buf = std.bytes.Bytes.new()
+            std.os.DirFd.from_raw(d.listings[i].raw).close_quiet()
         }
     }
 }
@@ -356,18 +370,23 @@ priv fn Disk.move_entry(d: Disk, from: [u8], to: [u8], link: bool) needs { std.o
     try { r? } catch { e => fail status(e) }
 }
 
-/// Fails if `to` exists. As OpenSSH does, a file is linked to its new name and then unlinked, so
-/// an existing file is never replaced.
+/// Fails if `to` exists. As OpenSSH does, a file is linked to its new name and then unlinked, so an
+/// existing file is never replaced, and it is renamed where the filesystem has no hard links.
+/// Anything else, and that fallback, check first and then rename: another program could create `to`
+/// between the two.
 priv fn Disk.rename(d: Disk, from: [u8], to: [u8]) needs { std.os.Libc } fails { sshsftp.StorageErr } {
     let st = lstat(d, from)?
     if kind(st) == sshsftp.S_IFREG {
-        d.move_entry(from, to, true)?
-        d.unlink(from, 0i32)?
-    } else {
-        let there: Result<std.sys.CStat, sshsftp.StorageErr> = try lstat(d, to)
-        if there.is_ok() { fail sshsftp.StorageErr.Failure }
-        d.move_entry(from, to, false)?
+        let linked: Result<(), sshsftp.StorageErr> = try d.move_entry(from, to, true)
+        if linked.is_ok() {
+            let gone: Result<(), sshsftp.StorageErr> = try d.unlink(from, 0i32)
+            try { gone? } catch { e => { d.unlink(to, 0i32)?; fail e } }
+            return
+        }
     }
+    let there: Result<std.sys.CStat, sshsftp.StorageErr> = try lstat(d, to)
+    if there.is_ok() { fail sshsftp.StorageErr.Failure }
+    d.move_entry(from, to, false)?
 }
 
 priv fn Disk.readlink(d: Disk, path: [u8]) -> Vec<u8> needs { std.os.Libc } fails { sshsftp.StorageErr } {

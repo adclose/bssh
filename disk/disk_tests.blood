@@ -116,3 +116,67 @@ test "nothing outside the root is reachable through links or names" {
         assert std.sys.Fs.read("${base}/outside/secret")? == bytes("do not read")
     }
 }
+
+test "links, a shared identity, and offsets past what the system takes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let base = scratch()?
+        std.sys.write_text("${base}/root/one", "abc")?
+        std.os.symlink("one", "${base}/root/link")?
+        std.os.symlink("${base}/outside", "${base}/root/out")?
+        let root = open_root(base)?
+        defer root.close_quiet()
+        provide { DiskStorage(root.raw_fd(), 0) } {
+            sshsftp.Storage.hardlink(bytes("/one").view_of(), bytes("/two").view_of())?
+            assert sshsftp.Storage.readlink(bytes("/link").view_of())? == bytes("one")
+            let a = sshsftp.Storage.open(bytes("/one").view_of(), sshsftp.FXF_READ | sshsftp.FXF_WRITE, 0u32)?
+            let b = sshsftp.Storage.open(bytes("/two").view_of(), sshsftp.FXF_READ, 0u32)?
+            assert sshsftp.Storage.same_file(a, b)
+            let huge: u64 = 18446744073709551614
+            assert (try sshsftp.Storage.write(a, huge, bytes("zz").view_of())).is_err()
+            assert (try sshsftp.Storage.write(a, 9223372036854775807, bytes("zz").view_of())).is_err()
+            assert sshsftp.Storage.read(a, huge, 10)?.len() == 0
+            assert (try sshsftp.Storage.fsetstat(a, sshsftp.Attrs { flags: sshsftp.ATTR_SIZE, size: huge })).is_err()
+            sshsftp.Storage.fsetstat(a, sshsftp.Attrs { flags: sshsftp.ATTR_SIZE, size: 2 })?
+            assert sshsftp.Storage.fstat(b)?.size == 2
+            sshsftp.Storage.abort(a)
+            sshsftp.Storage.abort(b)
+            assert (try sshsftp.Storage.read(a, 0, 1)).is_err()
+
+            for to in ["/out/gone", "/"] {
+                let t = bytes(to)
+                assert (try sshsftp.Storage.rename(bytes("/one").view_of(), t.view_of())).is_err()
+                assert (try sshsftp.Storage.posix_rename(bytes("/one").view_of(), t.view_of())).is_err()
+                assert (try sshsftp.Storage.hardlink(bytes("/one").view_of(), t.view_of())).is_err()
+            }
+            assert (try sshsftp.Storage.rmdir(bytes("/out/x").view_of())).is_err()
+            assert (try sshsftp.Storage.readlink(bytes("/out/x").view_of())).is_err()
+            assert (try sshsftp.Storage.setstat(bytes("/").view_of(), sshsftp.Attrs { flags: sshsftp.ATTR_PERMISSIONS, perm: 0u32 }, true)).is_err()
+        }
+    }
+}
+
+test "a large directory comes in batches, each name once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let base = scratch()?
+        for i in 0..250u64 { std.sys.write_text("${base}/root/f${i}", "")? }
+        let root = open_root(base)?
+        defer root.close_quiet()
+        provide { DiskStorage(root.raw_fd(), 0) } {
+            let dir = sshsftp.Storage.opendir(bytes("/").view_of())?
+            let seen: Set<Vec<u8>> = Set.new()
+            let total = 0u64
+            while true {
+                let batch = sshsftp.Storage.readdir(dir, 1000)?
+                if batch.len() == 0 { break }
+                assert batch.len() <= 100
+                for e in batch {
+                    let _ = seen.insert(e.name.clone())
+                    total = total + 1
+                }
+            }
+            assert total == 250 && seen.len() == 250
+            sshsftp.Storage.closedir(dir)
+            assert (try sshsftp.Storage.readdir(dir, 1)).is_err()
+        }
+    }
+}
