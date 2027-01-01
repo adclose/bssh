@@ -1,14 +1,14 @@
 name: Review gate
 
-# The AI reviews are skipped for forks, and GitHub counts a skipped check as passed. This check
-# fails instead, so that only an administrator's override can merge a pull request from a fork.
+# The AI reviews are skipped for forks and drafts, and GitHub counts a skipped check as passed. This check
+# fails instead, so that only an administrator's override can merge a pull request from a fork; a draft passes once it is marked ready.
 #
 # pull_request_target runs this file as it is on the base branch, so the pull request cannot edit
 # it. That trigger is dangerous with code from the pull request: never add a checkout, a secret or
 # a permission here.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
 
 permissions: {}
 
@@ -21,9 +21,14 @@ jobs:
       - name: Refuse a pull request the reviews skip
         env:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] || {
             echo "::error::This pull request is from a fork, so the AI reviews did not run. Review it by hand; merging needs an administrator."
             exit 1
           }
-          echo "Not from a fork: the AI reviews run on this pull request."
+          [ "$DRAFT" = false ] || {
+            echo "::error::This pull request is a draft, so the AI reviews did not run. Mark it ready for review."
+            exit 1
+          }
+          echo "Not from a fork or a draft: the AI reviews run on this pull request."
