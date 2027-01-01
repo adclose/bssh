@@ -35,7 +35,7 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 | 4 | Constant-time helpers, AES-GCM | |
 | 5 | Big numbers | |
 | 6 | Elliptic curves: X25519, Ed25519, P-256, P-384 | |
-| 7 | ML-KEM, ML-DSA, SLH-DSA | |
+| 7 | ML-KEM, ML-DSA, SLH-DSA (`bssl/mlkem/`: ML-KEM-768) | ML-KEM-768 done |
 | 8 | ASN.1, DER, PEM, X.509 | |
 | 9 | TLS 1.3 | |
 | 10 | EVP and provider interfaces, command-line tool, OpenSSL's own tests | |

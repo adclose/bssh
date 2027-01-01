@@ -1,0 +1,390 @@
+// ML-KEM-768 (FIPS 203), written for bssl from the standard's algorithms; its results are compared with
+// OpenSSL's. This is NOT a validated module, its timing has not been measured, and it has not been
+// reviewed. The source has no branch, index or division that depends on a secret; a compiler may
+// still introduce one.
+//
+// Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
+
+namespace bmlkem
+
+const Q: u64 = 3329
+const K: u64 = 3
+pub const SEED_BYTES: u64 = 64
+pub const PUBLIC_BYTES: u64 = 1184
+pub const SECRET_BYTES: u64 = 2400
+pub const CIPHERTEXT_BYTES: u64 = 1088
+pub const SHARED_BYTES: u64 = 32
+
+// 17^BitRev7(i), and 17^(2 BitRev7(i) + 1), mod q.
+const ZETAS: [u64; 128] = [
+    1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+    296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+    289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+    2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+    17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+    1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+    1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+    2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154,
+]
+
+const GAMMAS: [u64; 128] = [
+    17, 3312, 2761, 568, 583, 2746, 2649, 680, 1637, 1692, 723, 2606, 2288, 1041, 1100, 2229,
+    1409, 1920, 2662, 667, 3281, 48, 233, 3096, 756, 2573, 2156, 1173, 3015, 314, 3050, 279,
+    1703, 1626, 1651, 1678, 2789, 540, 1789, 1540, 1847, 1482, 952, 2377, 1461, 1868, 2687, 642,
+    939, 2390, 2308, 1021, 2437, 892, 2388, 941, 733, 2596, 2337, 992, 268, 3061, 641, 2688,
+    1584, 1745, 2298, 1031, 2037, 1292, 3220, 109, 375, 2954, 2549, 780, 2090, 1239, 1645, 1684,
+    1063, 2266, 319, 3010, 2773, 556, 757, 2572, 2099, 1230, 561, 2768, 2466, 863, 2594, 735,
+    2804, 525, 1092, 2237, 403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775, 554, 886, 2443,
+    1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175,
+]
+
+@derive(Copy)
+pub enum KemError {
+    BadLength,
+    BadPublicKey,
+    BadSecretKey,
+}
+
+// ---- arithmetic mod q, without division or branches ----
+
+/// x - q if that is not negative, for x < 2q.
+priv fn trim(x: u64) -> u64 {
+    let d = x.wrapping_sub(Q)
+    d.wrapping_add(Q & 0u64.wrapping_sub(d >> 63))
+}
+
+/// x mod q, for x < 2^32 (Barrett).
+priv fn reduce(x: u64) -> u64 { trim(x.wrapping_sub((x.wrapping_mul(1290167) >> 32).wrapping_mul(Q))) }
+
+priv fn add(a: u64, b: u64) -> u64 { trim(a + b) }
+priv fn sub(a: u64, b: u64) -> u64 { trim(a + Q - b) }
+priv fn mul(a: u64, b: u64) -> u64 { reduce(a * b) }
+
+/// round(2^d x / q) mod 2^d, for x < q and d <= 10.
+priv fn compress(x: u64, d: u64) -> u64 requires d <= 10 {
+    ((((x << d) + 1664).wrapping_mul(330282857) >> 40) & ((1u64 << d) - 1))
+}
+
+priv fn decompress(y: u64, d: u64) -> u64 requires d >= 1 && d <= 10 { (y * Q + (1u64 << (d - 1))) >> d }
+
+// ---- polynomials of 256 coefficients ----
+
+priv fn zero_poly() -> Vec<u64> { Vec.filled(256, 0u64) }
+
+priv fn wipe_poly(mut p: Vec<u64>) { std.mem.volatile_zero_slice(mut p[0..p.len()]) }
+
+priv fn ntt(mut f: Vec<u64>) requires f.len() == 256 {
+    let i = 1u64
+    let len = 128u64
+    while len >= 2 {
+        let start = 0u64
+        while start < 256 {
+            let zeta = ZETAS[i]
+            i = i + 1
+            for j in start..start + len {
+                let t = mul(zeta, f[j + len])
+                f[j + len] = sub(f[j], t)
+                f[j] = add(f[j], t)
+            }
+            start = start + 2 * len
+        }
+        len = len / 2
+    }
+}
+
+priv fn intt(mut f: Vec<u64>) requires f.len() == 256 {
+    let i = 127u64
+    let len = 2u64
+    while len <= 128 {
+        let start = 0u64
+        while start < 256 {
+            let zeta = ZETAS[i]
+            i = i.wrapping_sub(1)
+            for j in start..start + len {
+                let t = f[j]
+                f[j] = add(t, f[j + len])
+                f[j + len] = mul(zeta, sub(f[j + len], t))
+            }
+            start = start + 2 * len
+        }
+        len = len * 2
+    }
+    // 3303 = 128^-1 mod q.
+    for j in 0..256u64 { f[j] = mul(f[j], 3303) }
+}
+
+/// h += f * g in the NTT domain.
+priv fn mul_add(mut h: Vec<u64>, f: Vec<u64>, g: Vec<u64>) requires h.len() == 256 && f.len() == 256 && g.len() == 256 {
+    for i in 0..128u64 {
+        let a0 = f[2 * i]
+        let a1 = f[2 * i + 1]
+        let b0 = g[2 * i]
+        let b1 = g[2 * i + 1]
+        h[2 * i] = add(h[2 * i], add(mul(a0, b0), mul(mul(a1, b1), GAMMAS[i])))
+        h[2 * i + 1] = add(h[2 * i + 1], add(mul(a0, b1), mul(a1, b0)))
+    }
+}
+
+priv fn add_into(mut f: Vec<u64>, g: Vec<u64>) requires f.len() == 256 && g.len() == 256 {
+    for i in 0..256u64 { f[i] = add(f[i], g[i]) }
+}
+
+// ---- byte encodings ----
+
+/// Appends the 256 coefficients, `d` bits each.
+priv fn encode(mut out: Vec<u8>, f: Vec<u64>, d: u64) requires f.len() == 256 && d >= 1 && d <= 12 {
+    let bits = 0u64
+    let have = 0u64
+    for i in 0..256u64 {
+        bits = bits | (f[i] << have)
+        have = have + d
+        while have >= 8 {
+            out.push(bits.to_u8())
+            bits = bits >> 8
+            have = have - 8
+        }
+    }
+}
+
+/// Reads 256 coefficients of `d` bits from the `32 d` bytes of `data`.
+priv fn decode(data: [u8], d: u64) -> Vec<u64> requires d >= 1 && d <= 12 && data.len == 32 * d {
+    let f = zero_poly()
+    let bits = 0u64
+    let have = 0u64
+    let at = 0u64
+    for i in 0..256u64 {
+        while have < d {
+            bits = bits | (data[at].to_u64() << have)
+            at = at + 1
+            have = have + 8
+        }
+        f[i] = bits & ((1u64 << d) - 1)
+        bits = bits >> d
+        have = have - d
+    }
+    f
+}
+
+// ---- sampling ----
+
+/// A uniform polynomial in the NTT domain from the public seed.
+priv fn sample_ntt(rho: [u8], j: u64, i: u64) -> Vec<u64> requires rho.len == 32 {
+    let x = bsha3.Keccak.shake128()
+    x.update(rho)
+    x.update([j.to_u8(), i.to_u8()])
+    let f = zero_poly()
+    let n = 0u64
+    while n < 256 {
+        let block = x.squeeze(168)
+        let at = 0u64
+        while at + 3 <= 168 && n < 256 {
+            let d1 = block[at].to_u64() + 256 * (block[at + 1].to_u64() & 15)
+            let d2 = (block[at + 1].to_u64() >> 4) + 16 * block[at + 2].to_u64()
+            if d1 < Q {
+                f[n] = d1
+                n = n + 1
+            }
+            if d2 < Q && n < 256 {
+                f[n] = d2
+                n = n + 1
+            }
+            at = at + 3
+        }
+    }
+    f
+}
+
+/// A small secret polynomial (centred binomial, eta = 2) from the seed and a counter.
+priv fn sample_noise(seed: [u8], counter: u64) -> Vec<u64> requires seed.len == 32 {
+    let x = bsha3.Keccak.shake256()
+    x.update(seed)
+    x.update([counter.to_u8()])
+    let bytes = x.squeeze(128)
+    x.wipe()
+    defer std.mem.volatile_zero(mut bytes)
+    let f = zero_poly()
+    for i in 0..256u64 {
+        let nibble = (bytes[i / 2].to_u64() >> (4 * (i % 2))) & 15
+        let plus = (nibble & 1) + ((nibble >> 1) & 1)
+        let minus = ((nibble >> 2) & 1) + ((nibble >> 3) & 1)
+        f[i] = sub(plus, minus)
+    }
+    f
+}
+
+priv fn matrix(rho: [u8]) -> Vec<Vec<u64>> requires rho.len == 32 {
+    // Row i, column j, at i * K + j.
+    let a: Vec<Vec<u64>> = []
+    for i in 0..K {
+        for j in 0..K { a.push(sample_ntt(rho, j, i)) }
+    }
+    a
+}
+
+// ---- the scheme ----
+
+/// The public and secret keys for a 64-byte seed (d followed by z).
+pub fn keygen(seed: [u8]) -> (Vec<u8>, Vec<u8>) fails { KemError } {
+    if seed.len != SEED_BYTES { fail KemError.BadLength }
+    let input: Vec<u8> = Vec.with_capacity(33)
+    for i in 0..32u64 { input.push(seed[i]) }
+    input.push(K.to_u8())
+    let both = bsha3.sha3_512(input.view_of())
+    defer std.mem.volatile_zero(mut both)
+    defer std.mem.volatile_zero(mut input)
+    let rho: Vec<u8> = both.view_of()[0..32].to_vec()
+    let sigma = both.view_of()[32..64]
+
+    let a = matrix(rho.view_of())
+    let s: Vec<Vec<u64>> = []
+    for i in 0..K {
+        let p = sample_noise(sigma, i)
+        ntt(mut p)
+        s.push(move p)
+    }
+    let public: Vec<u8> = Vec.with_capacity(PUBLIC_BYTES)
+    for i in 0..K {
+        let t = sample_noise(sigma, K + i)
+        ntt(mut t)
+        for j in 0..K { mul_add(mut t, a[i * K + j], s[j]) }
+        encode(mut public, t, 12)
+    }
+    for x in rho.view_of() { public.push(x) }
+
+    let secret: Vec<u8> = Vec.with_capacity(SECRET_BYTES)
+    for i in 0..K { encode(mut secret, s[i], 12) }
+    for x in public.view_of() { secret.push(x) }
+    let h = bsha3.sha3_256(public.view_of())
+    for x in h.view_of() { secret.push(x) }
+    for i in 32..64u64 { secret.push(seed[i]) }
+    for i in 0..K { wipe_poly(mut s[i]) }
+    (public, secret)
+}
+
+/// The public vector, refusing a coefficient that is not below q (FIPS 203's modulus check).
+priv fn public_vector(public: [u8]) -> Vec<Vec<u64>> fails { KemError } requires public.len == PUBLIC_BYTES {
+    let t: Vec<Vec<u64>> = []
+    for i in 0..K {
+        let p = decode(public[384 * i..384 * (i + 1)], 12)
+        for c in 0..256u64 {
+            if p[c] >= Q { fail KemError.BadPublicKey }
+        }
+        t.push(move p)
+    }
+    t
+}
+
+/// K-PKE.Encrypt. `public` has passed the modulus check.
+priv fn encrypt(public: [u8], message: [u8], coins: [u8]) -> Vec<u8> fails { KemError }
+    requires public.len == PUBLIC_BYTES && message.len == 32 && coins.len == 32 {
+    let t = public_vector(public)?
+    let a = matrix(public[1152..1184])
+    let y: Vec<Vec<u64>> = []
+    for i in 0..K {
+        let p = sample_noise(coins, i)
+        ntt(mut p)
+        y.push(move p)
+    }
+    let out: Vec<u8> = Vec.with_capacity(CIPHERTEXT_BYTES)
+    for i in 0..K {
+        // u = invNTT(A^T y) + e1
+        let u = zero_poly()
+        for j in 0..K { mul_add(mut u, a[j * K + i], y[j]) }
+        intt(mut u)
+        let e1 = sample_noise(coins, K + i)
+        add_into(mut u, e1)
+        for c in 0..256u64 { u[c] = compress(u[c], 10) }
+        encode(mut out, u, 10)
+        wipe_poly(mut e1)
+    }
+    // v = invNTT(t^T y) + e2 + Decompress(m)
+    let v = zero_poly()
+    for j in 0..K { mul_add(mut v, t[j], y[j]) }
+    intt(mut v)
+    let e2 = sample_noise(coins, 2 * K)
+    add_into(mut v, e2)
+    let mu = decode(message, 1)
+    for c in 0..256u64 { mu[c] = decompress(mu[c], 1) }
+    add_into(mut v, mu)
+    for c in 0..256u64 { v[c] = compress(v[c], 4) }
+    encode(mut out, v, 4)
+    wipe_poly(mut e2)
+    wipe_poly(mut mu)
+    wipe_poly(mut v)
+    for i in 0..K { wipe_poly(mut y[i]) }
+    out
+}
+
+/// K-PKE.Decrypt, from the first 1152 bytes of the secret key.
+priv fn decrypt(secret: [u8], ciphertext: [u8]) -> Vec<u8> requires secret.len == 1152 && ciphertext.len == CIPHERTEXT_BYTES {
+    let w = decode(ciphertext[960..1088], 4)
+    for c in 0..256u64 { w[c] = decompress(w[c], 4) }
+    let sum = zero_poly()
+    for i in 0..K {
+        let u = decode(ciphertext[320 * i..320 * (i + 1)], 10)
+        for c in 0..256u64 { u[c] = decompress(u[c], 10) }
+        ntt(mut u)
+        let s = decode(secret[384 * i..384 * (i + 1)], 12)
+        mul_add(mut sum, s, u)
+        wipe_poly(mut s)
+    }
+    intt(mut sum)
+    for c in 0..256u64 { w[c] = compress(sub(w[c], sum[c]), 1) }
+    let message: Vec<u8> = Vec.with_capacity(32)
+    encode(mut message, w, 1)
+    wipe_poly(mut w)
+    wipe_poly(mut sum)
+    message
+}
+
+/// Encapsulation with the caller's randomness `m`, 32 fresh random bytes that must never be reused or
+/// revealed. Returns the ciphertext and the shared secret.
+pub fn encapsulate(public: [u8], m: [u8]) -> (Vec<u8>, Vec<u8>) fails { KemError } {
+    if public.len != PUBLIC_BYTES || m.len != 32 { fail KemError.BadLength }
+    let h = bsha3.sha3_256(public)
+    let input: Vec<u8> = Vec.with_capacity(64)
+    for x in m { input.push(x) }
+    for x in h.view_of() { input.push(x) }
+    let both = bsha3.sha3_512(input.view_of())
+    defer std.mem.volatile_zero(mut both)
+    defer std.mem.volatile_zero(mut input)
+    let ciphertext = encrypt(public, m, both.view_of()[32..64])?
+    let shared: Vec<u8> = both.view_of()[0..32].to_vec()
+    (ciphertext, shared)
+}
+
+/// Decapsulation. A ciphertext that was not made for this key gives an unrelated secret, not an error
+/// (implicit rejection).
+pub fn decapsulate(secret: [u8], ciphertext: [u8]) -> Vec<u8> fails { KemError } {
+    if secret.len != SECRET_BYTES || ciphertext.len != CIPHERTEXT_BYTES { fail KemError.BadLength }
+    let public = secret[1152..2336]
+    let h = secret[2336..2368]
+    let check = bsha3.sha3_256(public)
+    let differs = 0u8
+    for i in 0..32u64 { differs = differs | (check[i] ^ h[i]) }
+    if differs != 0u8 { fail KemError.BadSecretKey }
+
+    let m = decrypt(secret[0..1152], ciphertext)
+    defer std.mem.volatile_zero(mut m)
+    let input: Vec<u8> = Vec.with_capacity(64)
+    for x in m.view_of() { input.push(x) }
+    for x in h { input.push(x) }
+    let both = bsha3.sha3_512(input.view_of())
+    defer std.mem.volatile_zero(mut both)
+    defer std.mem.volatile_zero(mut input)
+    let j = bsha3.Keccak.shake256()
+    j.update(secret[2368..2400])
+    j.update(ciphertext)
+    let rejected = j.squeeze(32)
+    j.wipe()
+    defer std.mem.volatile_zero(mut rejected)
+    let again = encrypt(public, m.view_of(), both.view_of()[32..64])?
+
+    // All ones if the ciphertexts are equal, without branching on where they differ.
+    let diff = 0u64
+    for i in 0..CIPHERTEXT_BYTES { diff = diff | (again[i] ^ ciphertext[i]).to_u64() }
+    let keep = ((diff.black_box().wrapping_sub(1) >> 63).wrapping_neg()).to_u8()
+    let shared: Vec<u8> = Vec.with_capacity(32)
+    for i in 0..32u64 { shared.push((both[i] & keep) | (rejected[i] & (keep ^ 0xffu8))) }
+    shared
+}

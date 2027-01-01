@@ -1,0 +1,109 @@
+// Expected values were produced by the openssl tool: the keys from each seed, the ciphertext and secret
+// for fixed randomness, and the implicit-rejection secret for a damaged ciphertext. Long values are
+// compared by their SHA3-256.
+
+namespace bmlkem
+
+priv fn hex(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in data.view_of() {
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
+    }
+    out
+}
+
+priv fn message(n: u64, k: u64, c: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * k + c) % 256).to_u8()) }
+    v
+}
+
+test "matches OpenSSL, seed 0" {
+    let (public, secret) = keygen(message(64, 7, 1).view_of())?
+    assert public.len() == PUBLIC_BYTES && secret.len() == SECRET_BYTES
+    assert hex(bsha3.sha3_256(public.view_of())) == "5dde8e46fb63451cd71cf08f1e0167f05f02307a72eb18193482f26dfa1bc3ee"
+    let (ct, shared) = encapsulate(public.view_of(), message(32, 11, 0).view_of())?
+    assert hex(bsha3.sha3_256(ct.view_of())) == "bd32ffebdecd0ccc1e882d47e310472cc690ce51af60b4c988892b965b0d8be8"
+    assert hex(shared) == "07f281dfa2276743afab73da86e11f35f0111ee07b7d52e069ae4efaf7e784db"
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "07f281dfa2276743afab73da86e11f35f0111ee07b7d52e069ae4efaf7e784db"
+    ct[0] = ct[0] ^ 1u8
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "74a4ab3c91d1506fe0badba0925e34b91ac939ed185e97efe36df785d2247873"
+}
+
+test "matches OpenSSL, seed 1" {
+    let (public, secret) = keygen(message(64, 9, 4).view_of())?
+    assert public.len() == PUBLIC_BYTES && secret.len() == SECRET_BYTES
+    assert hex(bsha3.sha3_256(public.view_of())) == "c02a2aafe53d50e91806f7dc03d481e15d69de38b0355c590d30e87c06869219"
+    let (ct, shared) = encapsulate(public.view_of(), message(32, 13, 1).view_of())?
+    assert hex(bsha3.sha3_256(ct.view_of())) == "f2a6053549e0c4d557d68f3007b2ebcfa738c0069f6f85ecbf447c924ac2f5b1"
+    assert hex(shared) == "7d644912530fc27f9fdc34283274f6e7f3aba78df2201599fdbeff2f3f2536c5"
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "7d644912530fc27f9fdc34283274f6e7f3aba78df2201599fdbeff2f3f2536c5"
+    ct[300] = ct[300] ^ 1u8
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "22a1a7f0851e5a03aef3900f80c93147e8c190493fc39984114f7e735fb15aa0"
+}
+
+test "matches OpenSSL, seed 2" {
+    let (public, secret) = keygen(message(64, 11, 7).view_of())?
+    assert public.len() == PUBLIC_BYTES && secret.len() == SECRET_BYTES
+    assert hex(bsha3.sha3_256(public.view_of())) == "bc2f6a75849f36fc9f3f185d9c269c7cc820208d62beafa632d2223bfc6d830e"
+    let (ct, shared) = encapsulate(public.view_of(), message(32, 15, 2).view_of())?
+    assert hex(bsha3.sha3_256(ct.view_of())) == "d402c846311e30ccbebf690c6503de2e74ddb8fc8058ca8aa7ffd31943902d44"
+    assert hex(shared) == "617adcd67e1544bbd2ca7543b3c8d7b591c4e97521db4b69ac357c7d84354502"
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "617adcd67e1544bbd2ca7543b3c8d7b591c4e97521db4b69ac357c7d84354502"
+    ct[600] = ct[600] ^ 1u8
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "cdc1ca3a6293e2f7cb3d327a2ed1e297c80deda5b403987cdfcd742fa8ff5b98"
+}
+
+test "matches OpenSSL, seed 3" {
+    let (public, secret) = keygen(message(64, 13, 10).view_of())?
+    assert public.len() == PUBLIC_BYTES && secret.len() == SECRET_BYTES
+    assert hex(bsha3.sha3_256(public.view_of())) == "67a29a7c8786ccb7a32695c4e4b61f30e4ac9a5846a415105234a329aeff55b6"
+    let (ct, shared) = encapsulate(public.view_of(), message(32, 17, 3).view_of())?
+    assert hex(bsha3.sha3_256(ct.view_of())) == "6b6428468e3745075b6ed7c91f0e225e3c451d205cd7543a7a77487746772a24"
+    assert hex(shared) == "fe61fad8efaef6d0697a38ab303ea5e965ca00c870eee6e1306326ab0973e236"
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "fe61fad8efaef6d0697a38ab303ea5e965ca00c870eee6e1306326ab0973e236"
+    ct[900] = ct[900] ^ 1u8
+    assert hex(decapsulate(secret.view_of(), ct.view_of())?) == "a09cc7ce97c5a27b5b4556834b396dfbe128003d2733632b972407c586ca2581"
+}
+
+priv fn keygen_refused(n: u64) -> bool { try { keygen(message(n, 1, 0).view_of())? }.is_err() }
+
+priv fn encapsulate_refused(public: Vec<u8>, m: u64) -> bool {
+    try { encapsulate(public.view_of(), message(m, 1, 0).view_of())? }.is_err()
+}
+
+priv fn decapsulate_refused(secret: Vec<u8>, ct: u64) -> bool {
+    try { decapsulate(secret.view_of(), message(ct, 1, 0).view_of())? }.is_err()
+}
+
+test "wrong lengths and malformed keys are refused, not trapped" {
+    assert keygen_refused(0) && keygen_refused(63) && keygen_refused(65)
+    let (public, secret) = keygen(message(64, 3, 5).view_of())?
+    assert encapsulate_refused(message(1183, 1, 0), 32)
+    assert encapsulate_refused(public, 31)
+    // A coefficient of 4095 is not below q.
+    let big = public.clone()
+    big[0] = 0xffu8
+    big[1] = 0xffu8
+    assert encapsulate_refused(big, 32)
+    assert decapsulate_refused(secret, 1087)
+    assert decapsulate_refused(message(2399, 1, 0), 1088)
+    // The stored hash no longer matches the public key.
+    let damaged = secret.clone()
+    damaged[1200] = damaged[1200] ^ 1u8
+    assert decapsulate_refused(damaged, 1088)
+}
+
+test "arithmetic mod q agrees with division over its whole range" {
+    for a in 0..3329u64 {
+        assert compress(a, 1) == ((a * 2 + 1664) / 3329) % 2
+        assert compress(a, 4) == ((a * 16 + 1664) / 3329) % 16
+        assert compress(a, 10) == ((a * 1024 + 1664) / 3329) % 1024
+        assert add(a, 3328) == (a + 3328) % 3329
+        assert sub(a, 3328) == (a + 1) % 3329
+        assert mul(a, 3328) == (a * 3328) % 3329
+    }
+    assert reduce(4294967295) == 4294967295 % 3329
+}
