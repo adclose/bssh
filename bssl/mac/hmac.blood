@@ -1,0 +1,119 @@
+// Translated to Blood from OpenSSL 3.5.9's crypto/hmac/hmac.c. Unofficial: not part of, or
+// endorsed by, the OpenSSL Project.
+//
+// Copyright 1995-2026 The OpenSSL Project Authors. All Rights Reserved.
+//
+// Licensed under the Apache License 2.0 (the "License").  You may not use
+// this file except in compliance with the License.  You can obtain a copy
+// in the file LICENSE in the source distribution or at
+// https://www.openssl.org/source/license.html
+//
+// HMAC (RFC 2104) over SHA-2. This is NOT a validated module: use OpenSSL's where it matters.
+
+namespace bmac
+
+@derive(Copy, Eq)
+pub enum Hash { Sha224, Sha256, Sha384, Sha512 }
+
+/// The digest length in bytes.
+pub fn Hash.size(h: Hash) -> u64 {
+    match h { .Sha224 => 28, .Sha256 => 32, .Sha384 => 48, .Sha512 => 64 }
+}
+
+/// The input block length in bytes.
+pub fn Hash.block(h: Hash) -> u64 {
+    match h { .Sha224 | .Sha256 => 64, .Sha384 | .Sha512 => 128 }
+}
+
+/// A running SHA-2 of either width. The one the hash does not use stays empty.
+priv struct State {
+    wide: bool,
+    short: bsha2.Sha256,
+    long: bsha2.Sha512,
+}
+
+priv fn State.new(h: Hash) -> State {
+    State {
+        wide: h.block() == 128,
+        short: if h == .Sha224 { bsha2.Sha256.new_224() } else { bsha2.Sha256.new() },
+        long: if h == .Sha384 { bsha2.Sha512.new_384() } else { bsha2.Sha512.new() },
+    }
+}
+
+priv fn State.update(mut s: State, data: [u8]) {
+    if s.wide { s.long.update(data) } else { s.short.update(data) }
+}
+
+priv fn State.duplicate(s: State) -> State {
+    State { wide: s.wide, short: s.short.duplicate(), long: s.long.duplicate() }
+}
+
+priv fn State.wipe(mut s: State) {
+    s.short.wipe()
+    s.long.wipe()
+}
+
+priv fn State.finish(move s: State) -> Vec<u8> {
+    let State { wide, short, long } = move s
+    if wide {
+        short.wipe()
+        long.finish()
+    } else {
+        long.wipe()
+        short.finish()
+    }
+}
+
+/// A running HMAC. `update` any number of times, then `finish` once. To authenticate several
+/// messages under one key, `duplicate` a fresh one for each and `wipe` the original afterwards.
+pub struct Hmac {
+    priv inner: State,
+    priv outer: State,
+}
+
+/// Any key length is accepted; one longer than the block is hashed first.
+pub fn Hmac.new(hash: Hash, key: [u8]) -> Hmac {
+    let block = hash.block()
+    let pad: Vec<u8> = Vec.filled(block, 0u8)
+    if key.len > block {
+        let long = State.new(hash)
+        long.update(key)
+        let digest = long.finish()
+        for i in 0..digest.len() { pad[i] = digest[i] }
+        std.mem.volatile_zero(mut digest)
+    } else {
+        for i in 0..key.len { pad[i] = key[i] }
+    }
+    for i in 0..block { pad[i] = pad[i] ^ 0x36u8 }
+    let inner = State.new(hash)
+    inner.update(pad.view_of())
+    for i in 0..block { pad[i] = pad[i] ^ (0x36u8 ^ 0x5cu8) }
+    let outer = State.new(hash)
+    outer.update(pad.view_of())
+    std.mem.volatile_zero(mut pad)
+    Hmac { inner: inner, outer: outer }
+}
+
+pub fn Hmac.update(mut m: Hmac, data: [u8]) { m.inner.update(data) }
+
+pub fn Hmac.duplicate(m: Hmac) -> Hmac { Hmac { inner: m.inner.duplicate(), outer: m.outer.duplicate() } }
+
+pub fn Hmac.wipe(mut m: Hmac) {
+    m.inner.wipe()
+    m.outer.wipe()
+}
+
+/// The tag, `Hash.size` bytes. Consumes the state.
+pub fn Hmac.finish(move m: Hmac) -> Vec<u8> {
+    let Hmac { inner, outer } = move m
+    let digest = inner.finish()
+    outer.update(digest.view_of())
+    std.mem.volatile_zero(mut digest)
+    outer.finish()
+}
+
+pub fn hmac(hash: Hash, key: [u8], data: [u8]) -> Vec<u8> {
+    let m = Hmac.new(hash, key)
+    m.update(data)
+    m.finish()
+}

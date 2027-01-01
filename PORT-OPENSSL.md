@@ -30,7 +30,7 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 | Stage | What | Status |
 | --- | --- | --- |
 | 1 | SHA-224, SHA-256, SHA-384, SHA-512 (`bssl/sha2/`) | Done |
-| 2 | HMAC, HKDF, PBKDF2 | |
+| 2 | HMAC, HKDF, PBKDF2 (`bssl/mac/`) | Done |
 | 3 | SHA-3, SHAKE | |
 | 4 | Constant-time helpers, AES-GCM | |
 | 5 | Big numbers | |
