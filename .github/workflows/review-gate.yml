@@ -1,14 +1,15 @@
 name: Review gate
 
-# The AI reviews are skipped for forks and drafts, and GitHub counts a skipped check as passed. This check
-# fails instead, so that only an administrator's override can merge a pull request from a fork; a draft passes once it is marked ready.
+# The AI reviews are skipped for forks and drafts, and GitHub counts a skipped check as passed. This
+# check fails instead, so that only an administrator's override can merge a pull request from a fork;
+# a draft passes once it is marked ready.
 #
-# pull_request_target runs this file as it is on the base branch, so the pull request cannot edit
-# it. That trigger is dangerous with code from the pull request: never add a checkout, a secret or
-# a permission here.
+# A fork can edit this file, since a pull_request workflow comes from the pull request: look for
+# changes under .github/ before merging one. (pull_request_target would prevent that, but public
+# repositories block it by default.)
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
 
 permissions: {}
 

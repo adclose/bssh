@@ -94,9 +94,9 @@ not replace review by a person.
 
 All of these checks must pass before a merge into `main`; only an administrator can override them.
 A passing review check means the review ran, not that it found nothing.
-The reviews are skipped for forks, which GitHub counts as passing: review a pull request from a
-fork by hand. (`review-gate.yml` was meant to fail those, but GitHub does not run it: public
-repositories block `pull_request_target` by default.)
+The reviews are skipped for forks and drafts, which GitHub counts as passing, so `AI reviews apply`
+fails for them: a pull request from a fork needs review by hand and an administrator's override. A
+fork can edit that check, so look for changes under `.github/` before merging one.
 Documentation-only changes get no security review. The tests allowed to fail under FIPS are read
 from the base branch; the script that reads them and the tests are the pull request's own, so
 changes to them need reading.
