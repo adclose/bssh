@@ -725,7 +725,7 @@ priv fn cipher_iv_len(cipher: [u8]) -> u64 fails { KeyErr } {
 }
 
 /// `bcrypt_pbkdf` filling `out` with the cipher key followed by the IV.
-priv fn derive(passphrase: [u8], salt: [u8], rounds: u32, mut out: [u8]) fails { KeyErr } {
+priv fn derive(passphrase: [u8], salt: [u8], rounds: u32, mut out: [u8]) needs { Ossl } fails { KeyErr } {
     if passphrase.len == 0 { fail KeyErr.WrongPassphrase }
     bcrypt_pbkdf(passphrase, salt, rounds, mut out)?
 }

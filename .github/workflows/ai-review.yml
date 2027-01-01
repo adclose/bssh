@@ -23,7 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0, ref: "${{ github.event.pull_request.head.sha }}" }
+      # Outside the checkout, so that npm reads no configuration from the pull request.
       - run: npm install -g --no-audit --no-fund opencode-ai@1.19.6
+        working-directory: ${{ runner.temp }}
       # The script, prompts and comment filter come from the base branch, so that a pull request
       # cannot change what runs next to the key and the token.
       - name: Take the review tools from the base branch
