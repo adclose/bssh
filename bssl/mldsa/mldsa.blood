@@ -1,0 +1,589 @@
+// ML-DSA-44, -65 and -87 (FIPS 204), written for bssl from the standard's algorithms; its results are
+// compared with OpenSSL's. This is NOT a validated module, its timing has not been measured, and it has
+// not been reviewed. Apart from the rejection sampling the standard prescribes, the source has no branch
+// or index that depends on a secret; a compiler may still introduce one.
+//
+// Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
+
+namespace bmldsa
+
+const Q: u64 = 8380417
+const HALF: u64 = 4190208
+pub const SEED_BYTES: u64 = 32
+
+// 1753^BitRev8(i) mod q.
+const ZETAS: [u64; 256] = [
+    1, 4808194, 3765607, 3761513, 5178923, 5496691, 5234739, 5178987, 7778734, 3542485, 2682288, 2129892,
+    3764867, 7375178, 557458, 7159240, 5010068, 4317364, 2663378, 6705802, 4855975, 7946292, 676590, 7044481,
+    5152541, 1714295, 2453983, 1460718, 7737789, 4795319, 2815639, 2283733, 3602218, 3182878, 2740543, 4793971,
+    5269599, 2101410, 3704823, 1159875, 394148, 928749, 1095468, 4874037, 2071829, 4361428, 3241972, 2156050,
+    3415069, 1759347, 7562881, 4805951, 3756790, 6444618, 6663429, 4430364, 5483103, 3192354, 556856, 3870317,
+    2917338, 1853806, 3345963, 1858416, 3073009, 1277625, 5744944, 3852015, 4183372, 5157610, 5258977, 8106357,
+    2508980, 2028118, 1937570, 4564692, 2811291, 5396636, 7270901, 4158088, 1528066, 482649, 1148858, 5418153,
+    7814814, 169688, 2462444, 5046034, 4213992, 4892034, 1987814, 5183169, 1736313, 235407, 5130263, 3258457,
+    5801164, 1787943, 5989328, 6125690, 3482206, 4197502, 7080401, 6018354, 7062739, 2461387, 3035980, 621164,
+    3901472, 7153756, 2925816, 3374250, 1356448, 5604662, 2683270, 5601629, 4912752, 2312838, 7727142, 7921254,
+    348812, 8052569, 1011223, 6026202, 4561790, 6458164, 6143691, 1744507, 1753, 6444997, 5720892, 6924527,
+    2660408, 6600190, 8321269, 2772600, 1182243, 87208, 636927, 4415111, 4423672, 6084020, 5095502, 4663471,
+    8352605, 822541, 1009365, 5926272, 6400920, 1596822, 4423473, 4620952, 6695264, 4969849, 2678278, 4611469,
+    4829411, 635956, 8129971, 5925040, 4234153, 6607829, 2192938, 6653329, 2387513, 4768667, 8111961, 5199961,
+    3747250, 2296099, 1239911, 4541938, 3195676, 2642980, 1254190, 8368000, 2998219, 141835, 8291116, 2513018,
+    7025525, 613238, 7070156, 6161950, 7921677, 6458423, 4040196, 4908348, 2039144, 6500539, 7561656, 6201452,
+    6757063, 2105286, 6006015, 6346610, 586241, 7200804, 527981, 5637006, 6903432, 1994046, 2491325, 6987258,
+    507927, 7192532, 7655613, 6545891, 5346675, 8041997, 2647994, 3009748, 5767564, 4148469, 749577, 4357667,
+    3980599, 2569011, 6764887, 1723229, 1665318, 2028038, 1163598, 5011144, 3994671, 8368538, 7009900, 3020393,
+    3363542, 214880, 545376, 7609976, 3105558, 7277073, 508145, 7826699, 860144, 3430436, 140244, 6866265,
+    6195333, 3123762, 2358373, 6187330, 5365997, 6663603, 2926054, 7987710, 8077412, 3531229, 4405932, 4606686,
+    1900052, 7598542, 1054478, 7648983,
+]
+
+@derive(Copy)
+pub enum SignError {
+    BadLevel,
+    BadLength,
+    NoSignature,
+}
+
+priv struct Set {
+    k: u64,
+    l: u64,
+    eta: u64,
+    tau: u64,
+    gamma1: u64,
+    gamma2: u64,
+    beta: u64,
+    omega: u64,
+    // Bytes of the challenge hash, bits per coefficient of z and of w1, and the divisor 2^46 / (2 gamma2).
+    challenge: u64,
+    z_bits: u64,
+    w1_bits: u64,
+    inverse: u64,
+}
+
+priv fn parameters(level: u64) -> Set fails { SignError } {
+    if level == 44 {
+        return Set { k: 4, l: 4, eta: 2, tau: 39, gamma1: 131072, gamma2: 95232, beta: 78, omega: 80, challenge: 32, z_bits: 18, w1_bits: 6, inverse: 369459553 }
+    }
+    if level == 65 {
+        return Set { k: 6, l: 5, eta: 4, tau: 49, gamma1: 524288, gamma2: 261888, beta: 196, omega: 55, challenge: 48, z_bits: 20, w1_bits: 4, inverse: 134348929 }
+    }
+    if level == 87 {
+        return Set { k: 8, l: 7, eta: 2, tau: 60, gamma1: 524288, gamma2: 261888, beta: 120, omega: 75, challenge: 64, z_bits: 20, w1_bits: 4, inverse: 134348929 }
+    }
+    fail SignError.BadLevel
+}
+
+priv fn public_size(p: Set) -> u64 { 32 + 320 * p.k }
+priv fn signature_size(p: Set) -> u64 { p.challenge + 32 * p.z_bits * p.l + p.omega + p.k }
+
+/// The length of a public key, or of a signature, at `level`.
+pub fn public_bytes(level: u64) -> u64 fails { SignError } { public_size(parameters(level)?) }
+pub fn signature_bytes(level: u64) -> u64 fails { SignError } { signature_size(parameters(level)?) }
+
+// ---- arithmetic mod q, without division or branches ----
+
+/// x - q if that is not negative, for x < 2q.
+priv fn trim(x: u64) -> u64 {
+    let d = x.wrapping_sub(Q)
+    d.wrapping_add(Q & 0u64.wrapping_sub(d >> 63))
+}
+
+/// x mod q, for x < 2^46. 2^23 is 2^13 - 1 mod q, so three folds leave less than 2q.
+priv fn reduce(x: u64) -> u64 {
+    let a = (x & 8388607).wrapping_add((x >> 23).wrapping_mul(8191))
+    let b = (a & 8388607).wrapping_add((a >> 23).wrapping_mul(8191))
+    let c = (b & 8388607).wrapping_add((b >> 23).wrapping_mul(8191))
+    trim(c)
+}
+
+priv fn add(a: u64, b: u64) -> u64 { trim(a + b) }
+priv fn sub(a: u64, b: u64) -> u64 { trim(a + Q - b) }
+priv fn mul(a: u64, b: u64) -> u64 { reduce(a * b) }
+
+/// |x mod+- q|, for x < q.
+priv fn magnitude(x: u64) -> u64 {
+    let mask = 0u64.wrapping_sub(HALF.wrapping_sub(x) >> 63)
+    x ^ ((x ^ (Q - x)) & mask)
+}
+
+/// (high, low mod q) of Decompose.
+priv fn decompose(r: u64, p: Set) -> (u64, u64) {
+    let high = (r + p.gamma2 - 1).wrapping_mul(p.inverse) >> 46
+    let low = r + Q - high * (2 * p.gamma2)
+    // high * 2 gamma2 = q - 1 is the wrap-around case: high becomes 0 and low one less.
+    let top = (Q - 1) / (2 * p.gamma2)
+    let wraps = ((high ^ top).black_box().wrapping_sub(1)) >> 63
+    (high * (1 - wraps), trim(low - wraps))
+}
+
+// ---- polynomials of 256 coefficients, and vectors of them ----
+
+priv fn zero_poly() -> Vec<u64> { Vec.filled(256, 0u64) }
+
+priv fn zero_vector(n: u64) -> Vec<Vec<u64>> {
+    let v: Vec<Vec<u64>> = []
+    for _ in 0..n { v.push(zero_poly()) }
+    v
+}
+
+priv fn wipe_poly(mut p: Vec<u64>) { std.mem.volatile_zero_slice(mut p[0..p.len()]) }
+
+priv fn wipe_vector(mut v: Vec<Vec<u64>>) {
+    for i in 0..v.len() { wipe_poly(mut v[i]) }
+}
+
+priv fn ntt(mut f: Vec<u64>) requires f.len() == 256 {
+    let m = 0u64
+    let len = 128u64
+    while len >= 1 {
+        let start = 0u64
+        while start < 256 {
+            m = m + 1
+            let zeta = ZETAS[m]
+            for j in start..start + len {
+                let t = mul(zeta, f[j + len])
+                f[j + len] = sub(f[j], t)
+                f[j] = add(f[j], t)
+            }
+            start = start + 2 * len
+        }
+        len = len / 2
+    }
+}
+
+priv fn intt(mut f: Vec<u64>) requires f.len() == 256 {
+    let m = 256u64
+    let len = 1u64
+    while len < 256 {
+        let start = 0u64
+        while start < 256 {
+            m = m - 1
+            let zeta = Q - ZETAS[m]
+            for j in start..start + len {
+                let t = f[j]
+                f[j] = add(t, f[j + len])
+                f[j + len] = mul(zeta, sub(t, f[j + len]))
+            }
+            start = start + 2 * len
+        }
+        len = len * 2
+    }
+    // 8347681 = 256^-1 mod q.
+    for j in 0..256u64 { f[j] = mul(f[j], 8347681) }
+}
+
+/// h += f * g in the NTT domain.
+priv fn mul_add(mut h: Vec<u64>, f: Vec<u64>, g: Vec<u64>) requires h.len() == 256 && f.len() == 256 && g.len() == 256 {
+    for i in 0..256u64 { h[i] = add(h[i], mul(f[i], g[i])) }
+}
+
+/// invNTT(c * f), both already in the NTT domain.
+priv fn times(c: Vec<u64>, f: Vec<u64>) -> Vec<u64> {
+    let h = zero_poly()
+    mul_add(mut h, c, f)
+    intt(mut h)
+    h
+}
+
+// ---- byte encodings ----
+
+/// Appends the 256 values, `d` bits each.
+priv fn encode(mut out: Vec<u8>, f: Vec<u64>, d: u64) requires f.len() == 256 && d >= 1 && d <= 23 {
+    let bits = 0u64
+    let have = 0u64
+    for i in 0..256u64 {
+        bits = bits | (f[i] << have)
+        have = have + d
+        while have >= 8 {
+            out.push(bits.to_u8())
+            bits = bits >> 8
+            have = have - 8
+        }
+    }
+}
+
+/// Reads 256 values of `d` bits from the `32 d` bytes of `data`.
+priv fn decode(data: [u8], d: u64) -> Vec<u64> requires d >= 1 && d <= 23 && data.len == 32 * d {
+    let f = zero_poly()
+    let bits = 0u64
+    let have = 0u64
+    let at = 0u64
+    for i in 0..256u64 {
+        while have < d {
+            bits = bits | (data[at].to_u64() << have)
+            at = at + 1
+            have = have + 8
+        }
+        f[i] = bits & ((1u64 << d) - 1)
+        bits = bits >> d
+        have = have - d
+    }
+    f
+}
+
+// ---- sampling ----
+
+priv fn hash(parts: [u8], more: [u8], n: u64) -> Vec<u8> {
+    let x = bsha3.Keccak.shake256()
+    x.update(parts)
+    x.update(more)
+    let out = x.squeeze(n)
+    x.wipe()
+    out
+}
+
+/// Entry (r, s) of the public matrix, already in the NTT domain.
+priv fn sample_uniform(rho: [u8], s: u64, r: u64) -> Vec<u64> {
+    let x = bsha3.Keccak.shake128()
+    x.update(rho)
+    x.update([s.to_u8(), r.to_u8()])
+    let f = zero_poly()
+    let n = 0u64
+    while n < 256 {
+        let block = x.squeeze(168)
+        let at = 0u64
+        while at + 3 <= 168 && n < 256 {
+            let z = block[at].to_u64() + 256 * block[at + 1].to_u64() + 65536 * (block[at + 2].to_u64() & 127)
+            if z < Q {
+                f[n] = z
+                n = n + 1
+            }
+            at = at + 3
+        }
+    }
+    f
+}
+
+priv fn matrix(rho: [u8], p: Set) -> Vec<Vec<u64>> {
+    // Row r, column s, at r * l + s.
+    let a: Vec<Vec<u64>> = []
+    for r in 0..p.k {
+        for s in 0..p.l { a.push(sample_uniform(rho, s, r)) }
+    }
+    a
+}
+
+/// A secret polynomial with coefficients in [-eta, eta].
+priv fn sample_small(seed: [u8], index: u64, eta: u64) -> Vec<u64> {
+    let x = bsha3.Keccak.shake256()
+    x.update(seed)
+    x.update([index.to_u8(), (index >> 8).to_u8()])
+    let f = zero_poly()
+    let n = 0u64
+    while n < 256 {
+        let block = x.squeeze(136)
+        for i in 0..272u64 {
+            let half = (block[i / 2].to_u64() >> (4 * (i % 2))) & 15
+            if n < 256 && eta == 2 && half < 15 {
+                // half mod 5, without division: 205 / 1024 is close enough to 1/5 below 15.
+                f[n] = sub(2, half - 5 * ((half * 205) >> 10))
+                n = n + 1
+            } else if n < 256 && eta == 4 && half < 9 {
+                f[n] = sub(4, half)
+                n = n + 1
+            }
+        }
+        std.mem.volatile_zero(mut block)
+    }
+    x.wipe()
+    f
+}
+
+/// ExpandMask for one polynomial.
+priv fn sample_mask(seed: [u8], index: u64, p: Set) -> Vec<u64> requires p.z_bits >= 1 && p.z_bits <= 23 {
+    let bytes = hash(seed, [index.to_u8(), (index >> 8).to_u8()], 32 * p.z_bits)
+    let f = decode(bytes.view_of(), p.z_bits)
+    for i in 0..256u64 { f[i] = sub(p.gamma1, f[i]) }
+    std.mem.volatile_zero(mut bytes)
+    f
+}
+
+/// The challenge polynomial: tau coefficients of +-1.
+priv fn sample_challenge(seed: [u8], p: Set) -> Vec<u64> {
+    let x = bsha3.Keccak.shake256()
+    x.update(seed)
+    let signs = x.squeeze(8)
+    let bits = 0u64
+    for i in 0..8u64 { bits = bits | (signs[i].to_u64() << (8 * i)) }
+    let c = zero_poly()
+    for i in 256 - p.tau..256u64 {
+        let j = x.squeeze(1)[0].to_u64()
+        while j > i { j = x.squeeze(1)[0].to_u64() }
+        c[i] = c[j]
+        c[j] = if bits & 1 == 1 { Q - 1 } else { 1u64 }
+        bits = bits >> 1
+    }
+    c
+}
+
+// ---- keys ----
+
+priv struct Pair {
+    public: Vec<u8>,
+    tr: Vec<u8>,
+    key: Vec<u8>,
+    // The matrix, and s1, s2 and t0 in the NTT domain.
+    a: Vec<Vec<u64>>,
+    s1: Vec<Vec<u64>>,
+    s2: Vec<Vec<u64>>,
+    t0: Vec<Vec<u64>>,
+}
+
+priv fn expand(p: Set, seed: [u8]) -> Pair requires seed.len == 32 {
+    let all = hash(seed, [p.k.to_u8(), p.l.to_u8()], 128)
+    defer std.mem.volatile_zero(mut all)
+    let rho: Vec<u8> = all.view_of()[0..32].to_vec()
+    let secret_seed = all.view_of()[32..96]
+    let key: Vec<u8> = all.view_of()[96..128].to_vec()
+    let a = matrix(rho.view_of(), p)
+    let s1: Vec<Vec<u64>> = []
+    for i in 0..p.l {
+        let f = sample_small(secret_seed, i, p.eta)
+        ntt(mut f)
+        s1.push(move f)
+    }
+    let public: Vec<u8> = Vec.with_capacity(public_size(p))
+    for x in rho.view_of() { public.push(x) }
+    let s2: Vec<Vec<u64>> = []
+    let t0: Vec<Vec<u64>> = []
+    for r in 0..p.k {
+        let e = sample_small(secret_seed, p.l + r, p.eta)
+        let t = zero_poly()
+        for s in 0..p.l { mul_add(mut t, a[r * p.l + s], s1[s]) }
+        intt(mut t)
+        let high = zero_poly()
+        let low = zero_poly()
+        for i in 0..256u64 {
+            let full = add(t[i], e[i])
+            let h = (full + 4095) >> 13
+            high[i] = h
+            low[i] = trim(full + Q - (h << 13))
+        }
+        encode(mut public, high, 10)
+        ntt(mut e)
+        ntt(mut low)
+        s2.push(move e)
+        t0.push(move low)
+        wipe_poly(mut t)
+    }
+    let tr = hash(public.view_of(), [], 64)
+    Pair { public: public, tr: tr, key: key, a: a, s1: s1, s2: s2, t0: t0 }
+}
+
+priv fn Pair.wipe(mut k: Pair) {
+    std.mem.volatile_zero(mut k.key)
+    wipe_vector(mut k.s1)
+    wipe_vector(mut k.s2)
+    wipe_vector(mut k.t0)
+}
+
+/// The public key for a 32-byte seed.
+pub fn public_key(level: u64, seed: [u8]) -> Vec<u8> fails { SignError } {
+    let p = parameters(level)?
+    if seed.len != SEED_BYTES { fail SignError.BadLength }
+    let pair = expand(p, seed)
+    defer pair.wipe()
+    pair.public.clone()
+}
+
+/// mu: the hash of the public key's hash, the context and the message.
+priv fn representative(tr: [u8], context: [u8], message: [u8]) -> Vec<u8> requires context.len <= 255 {
+    let x = bsha3.Keccak.shake256()
+    x.update(tr)
+    x.update([0u8, context.len.to_u8()])
+    x.update(context)
+    x.update(message)
+    let mu = x.squeeze(64)
+    x.wipe()
+    mu
+}
+
+// ---- signing ----
+
+/// One attempt of the signing loop: the signature, or nothing if it has to be rejected.
+priv fn attempt(p: Set, k: Pair, mu: [u8], seed: [u8], kappa: u64) -> Option<Vec<u8>>
+    requires p.z_bits >= 1 && p.z_bits <= 23 && p.w1_bits >= 1 && p.w1_bits <= 23 {
+    let y = zero_vector(0)
+    let y_hat = zero_vector(0)
+    for i in 0..p.l {
+        let f = sample_mask(seed, kappa + i, p)
+        y.push(f.clone())
+        ntt(mut f)
+        y_hat.push(move f)
+    }
+    defer wipe_vector(mut y)
+    defer wipe_vector(mut y_hat)
+    let w = zero_vector(0)
+    let w1: Vec<u8> = []
+    for r in 0..p.k {
+        let f = zero_poly()
+        for s in 0..p.l { mul_add(mut f, k.a[r * p.l + s], y_hat[s]) }
+        intt(mut f)
+        let high = zero_poly()
+        for i in 0..256u64 {
+            let (h, _) = decompose(f[i], p)
+            high[i] = h
+        }
+        encode(mut w1, high, p.w1_bits)
+        w.push(move f)
+    }
+    defer wipe_vector(mut w)
+    let challenge = hash(mu, w1.view_of(), p.challenge)
+    let c = sample_challenge(challenge.view_of(), p)
+    ntt(mut c)
+
+    let out: Vec<u8> = Vec.with_capacity(signature_size(p))
+    for x in challenge.view_of() { out.push(x) }
+    // Every coefficient is checked whatever the others do; only the verdict leaves the attempt.
+    let bad = 0u64
+    let z = zero_vector(0)
+    for s in 0..p.l {
+        let f = times(c, k.s1[s])
+        for i in 0..256u64 {
+            f[i] = add(f[i], y[s][i])
+            bad = bad | ((p.gamma1 - p.beta - 1).wrapping_sub(magnitude(f[i])) >> 63)
+        }
+        z.push(move f)
+    }
+    defer wipe_vector(mut z)
+    for r in 0..p.k {
+        let cs2 = times(c, k.s2[r])
+        for i in 0..256u64 {
+            w[r][i] = sub(w[r][i], cs2[i])
+            let (_, low) = decompose(w[r][i], p)
+            bad = bad | ((p.gamma2 - p.beta - 1).wrapping_sub(magnitude(low)) >> 63)
+        }
+        wipe_poly(mut cs2)
+    }
+    if bad.black_box() != 0 { return .None }
+
+    let hints: Vec<u8> = Vec.filled(p.omega + p.k, 0u8)
+    let count = 0u64
+    for r in 0..p.k {
+        let ct0 = times(c, k.t0[r])
+        for i in 0..256u64 {
+            if magnitude(ct0[i]) >= p.gamma2 { return .None }
+            let (without, _) = decompose(w[r][i], p)
+            let (with, _) = decompose(add(w[r][i], ct0[i]), p)
+            if with != without {
+                if count >= p.omega { return .None }
+                hints[count] = i.to_u8()
+                count = count + 1
+            }
+        }
+        hints[p.omega + r] = count.to_u8()
+    }
+
+    for s in 0..p.l {
+        let packed = zero_poly()
+        for i in 0..256u64 { packed[i] = sub(p.gamma1, z[s][i]) }
+        encode(mut out, packed, p.z_bits)
+    }
+    for x in hints.view_of() { out.push(x) }
+    .Some(out)
+}
+
+/// Signs `message` under `context` (at most 255 bytes). `randomness` is 32 fresh random bytes, or 32
+/// zero bytes for FIPS 204's deterministic variant.
+pub fn sign(level: u64, seed: [u8], context: [u8], message: [u8], randomness: [u8]) -> Vec<u8> fails { SignError } {
+    let p = parameters(level)?
+    if seed.len != SEED_BYTES || randomness.len != 32 || context.len > 255 { fail SignError.BadLength }
+    let pair = expand(p, seed)
+    defer pair.wipe()
+    let mu = representative(pair.tr.view_of(), context, message)
+    let x = bsha3.Keccak.shake256()
+    x.update(pair.key.view_of())
+    x.update(randomness)
+    x.update(mu.view_of())
+    let mask_seed = x.squeeze(64)
+    x.wipe()
+    defer std.mem.volatile_zero(mut mask_seed)
+    // A signature needs a handful of attempts; the limit is far past FIPS 204's minimum of 814.
+    for round in 0..2000u64 {
+        let found = attempt(p, pair, mu.view_of(), mask_seed.view_of(), round * p.l)
+        if found is .Some(signature) { return signature.clone() }
+    }
+    fail SignError.NoSignature
+}
+
+// ---- verification: everything here is public ----
+
+/// The hint bits, one polynomial per row, if their encoding is the only valid one.
+priv fn hint_vector(data: [u8], p: Set) -> Option<Vec<Vec<u64>>> requires data.len == p.omega + p.k {
+    let h = zero_vector(p.k)
+    let index = 0u64
+    for r in 0..p.k {
+        let end = data[p.omega + r].to_u64()
+        if end < index || end > p.omega { return .None }
+        let first = index
+        while index < end {
+            if index > first && data[index - 1] >= data[index] { return .None }
+            h[r][data[index].to_u64()] = 1
+            index = index + 1
+        }
+    }
+    for i in index..p.omega {
+        if data[i] != 0u8 { return .None }
+    }
+    .Some(h)
+}
+
+priv fn check(p: Set, public: [u8], context: [u8], message: [u8], signature: [u8]) -> bool
+    requires public.len == public_size(p) && signature.len == signature_size(p) && context.len <= 255
+        && p.z_bits >= 1 && p.z_bits <= 23 && p.w1_bits >= 1 && p.w1_bits <= 23 {
+    let challenge = signature[0..p.challenge]
+    let z_end = p.challenge + 32 * p.z_bits * p.l
+    let .Some(h) = hint_vector(signature[z_end..signature.len], p) else { return false }
+    let z = zero_vector(0)
+    for s in 0..p.l {
+        let at = p.challenge + 32 * p.z_bits * s
+        let f = decode(signature[at..at + 32 * p.z_bits], p.z_bits)
+        for i in 0..256u64 {
+            f[i] = sub(p.gamma1, f[i])
+            if magnitude(f[i]) >= p.gamma1 - p.beta { return false }
+        }
+        ntt(mut f)
+        z.push(move f)
+    }
+    let a = matrix(public[0..32], p)
+    let tr = hash(public, [], 64)
+    let mu = representative(tr.view_of(), context, message)
+    let c = sample_challenge(challenge, p)
+    ntt(mut c)
+    let top = (Q - 1) / (2 * p.gamma2)
+    let w1: Vec<u8> = []
+    for r in 0..p.k {
+        let t1 = decode(public[32 + 320 * r..32 + 320 * (r + 1)], 10)
+        for i in 0..256u64 { t1[i] = t1[i] << 13 }
+        ntt(mut t1)
+        let ct1 = zero_poly()
+        mul_add(mut ct1, c, t1)
+        let f = zero_poly()
+        for s in 0..p.l { mul_add(mut f, a[r * p.l + s], z[s]) }
+        for i in 0..256u64 { f[i] = sub(f[i], ct1[i]) }
+        intt(mut f)
+        for i in 0..256u64 {
+            let (high, low) = decompose(f[i], p)
+            f[i] = if h[r][i] == 0 {
+                high
+            } else if low > 0 && low <= HALF {
+                (high + 1) % top
+            } else {
+                (high + top - 1) % top
+            }
+        }
+        encode(mut w1, f, p.w1_bits)
+    }
+    let again = hash(mu.view_of(), w1.view_of(), p.challenge)
+    let differs = 0u8
+    for i in 0..p.challenge { differs = differs | (again[i] ^ challenge[i]) }
+    differs == 0u8
+}
+
+/// True only if `signature` is valid for `message` under `context` and `public`.
+pub fn verify(level: u64, public: [u8], context: [u8], message: [u8], signature: [u8]) -> bool {
+    let found = try { parameters(level)? }
+    let .Ok(p) = found else { return false }
+    if public.len != public_size(p) || signature.len != signature_size(p) || context.len > 255 { return false }
+    check(p, public, context, message, signature)
+}

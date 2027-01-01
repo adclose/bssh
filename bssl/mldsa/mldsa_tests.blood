@@ -1,0 +1,175 @@
+// Keys and signatures here were produced by the openssl tool (deterministic signing), and are compared
+// by their SHA3-256.
+
+namespace bmldsa
+
+priv fn hex(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in data.view_of() {
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
+    }
+    out
+}
+
+priv fn message(n: u64, k: u64, c: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * k + c) % 256).to_u8()) }
+    v
+}
+
+test "ML-DSA-44 matches OpenSSL" {
+    {
+        let seed = message(32, 5, 44)
+        let public = public_key(44, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "29a6c4856baa01bc75dbff50eaa35c7d22b7b2997c7dd9a570eddf27fef7470d"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(44, seed.view_of(), [], message(0, 3, 0).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(44)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "094c5e8f77b5a476fc84673bf6574abec613f70392b684112d5e76e8e9aa472f"
+        assert verify(44, public.view_of(), [], message(0, 3, 0).view_of(), signature.view_of())
+    }
+    {
+        let seed = message(32, 7, 45)
+        let public = public_key(44, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "606581c74aca23fe1be80f57ee083f146ec55144998de043b19ba5a0459bbfb5"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(44, seed.view_of(), std.bytes.of_str("ssh-mldsa"), message(33, 3, 1).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(44)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "ca7d9a34cd2322f255d66d78f7a4a97546af818301bc63a3bcabaf5a55f77995"
+        assert verify(44, public.view_of(), std.bytes.of_str("ssh-mldsa"), message(33, 3, 1).view_of(), signature.view_of())
+    }
+    {
+        let seed = message(32, 9, 46)
+        let public = public_key(44, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "331a704525b9f803d494421aee3a1131d73c211bf2b722ba59edba8631250759"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(44, seed.view_of(), message(255, 7, 1).view_of(), message(400, 3, 2).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(44)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "7849d3834d8aea026e4fc4e7731b256a73d178e65e6f8768fc78ad929b007c54"
+        assert verify(44, public.view_of(), message(255, 7, 1).view_of(), message(400, 3, 2).view_of(), signature.view_of())
+    }
+}
+
+test "ML-DSA-65 matches OpenSSL" {
+    {
+        let seed = message(32, 5, 65)
+        let public = public_key(65, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "522c127824ae3278c40804e577bd35b7f2a43f3496b76cc760101c5ffd6aadea"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(65, seed.view_of(), [], message(0, 3, 0).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(65)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "4150e479947a64b4c3142a153e23a7db67f29e2556b8a6c2eade969ae21c178b"
+        assert verify(65, public.view_of(), [], message(0, 3, 0).view_of(), signature.view_of())
+    }
+    {
+        let seed = message(32, 7, 66)
+        let public = public_key(65, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "9b910d33a7011ed4b5eb284edef0fdf7e82a7e543fba5e7c39135619393a3150"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(65, seed.view_of(), std.bytes.of_str("ssh-mldsa"), message(33, 3, 1).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(65)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "6afae71f0187cea6de895fd3baf1f3d6dd65908f1cf35cb3242188dba4281470"
+        assert verify(65, public.view_of(), std.bytes.of_str("ssh-mldsa"), message(33, 3, 1).view_of(), signature.view_of())
+    }
+    {
+        let seed = message(32, 9, 67)
+        let public = public_key(65, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "55567f89b6fc78338aef22cee7efbfc408daae5d19580da52283394e4963771b"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(65, seed.view_of(), message(255, 7, 1).view_of(), message(400, 3, 2).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(65)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "71f32bf0c6336db78d3909d84204e8c2faba9b5854a07a41920da7b8bdbe7de0"
+        assert verify(65, public.view_of(), message(255, 7, 1).view_of(), message(400, 3, 2).view_of(), signature.view_of())
+    }
+}
+
+test "ML-DSA-87 matches OpenSSL" {
+    {
+        let seed = message(32, 5, 87)
+        let public = public_key(87, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "da111257d731763566d0996010426403db4b4d9a5e741d4857a252a9c720cd41"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(87, seed.view_of(), [], message(0, 3, 0).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(87)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "c316f07a729a69759de5bd68cd33ca8ba0b83a639daf8346a863369a7c5049b6"
+        assert verify(87, public.view_of(), [], message(0, 3, 0).view_of(), signature.view_of())
+    }
+    {
+        let seed = message(32, 7, 88)
+        let public = public_key(87, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "f65769e7a0d9a80ef36aa8b641ac4984852a7208d7153c18bce8fc1d963d6c8b"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(87, seed.view_of(), std.bytes.of_str("ssh-mldsa"), message(33, 3, 1).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(87)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "b9195e5a8d64718d90252e156c8b8b471ef9ddf877fceaee1a8cbfba92298568"
+        assert verify(87, public.view_of(), std.bytes.of_str("ssh-mldsa"), message(33, 3, 1).view_of(), signature.view_of())
+    }
+    {
+        let seed = message(32, 9, 89)
+        let public = public_key(87, seed.view_of())?
+        assert hex(bsha3.sha3_256(public.view_of())) == "3466aa5c3887524892360eef9bbc7655f83dfa40a3b96d688bdfa06bf2272cd9"
+        let zero = Vec.filled(32, 0u8)
+        let signature = sign(87, seed.view_of(), message(255, 7, 1).view_of(), message(400, 3, 2).view_of(), zero.view_of())?
+        assert signature.len() == signature_bytes(87)?
+        assert hex(bsha3.sha3_256(signature.view_of())) == "07bd000341b410f8cbd7acea5b01237fdff9535834dc55dbbb18055e54594c90"
+        assert verify(87, public.view_of(), message(255, 7, 1).view_of(), message(400, 3, 2).view_of(), signature.view_of())
+    }
+}
+
+priv fn refused(level: u64, seed: u64, context: u64) -> bool {
+    let zero = Vec.filled(32, 0u8)
+    try { sign(level, message(seed, 1, 0).view_of(), message(context, 1, 0).view_of(), [], zero.view_of())? }.is_err()
+}
+
+test "changed signatures, wrong lengths and bad hints are refused, not trapped" {
+    assert refused(45, 32, 0) && refused(44, 31, 0) && refused(44, 32, 256)
+    let public = public_key(44, message(32, 1, 2).view_of())?
+    let random = message(32, 9, 9)
+    let text = message(50, 1, 1)
+    let signature = sign(44, message(32, 1, 2).view_of(), [], text.view_of(), random.view_of())?
+    assert verify(44, public.view_of(), [], text.view_of(), signature.view_of())
+    assert !verify(87, public.view_of(), [], text.view_of(), signature.view_of())
+    assert !verify(44, public.view_of(), [1u8], text.view_of(), signature.view_of())
+    assert !verify(44, public.view_of(), [], message(50, 1, 2).view_of(), signature.view_of())
+    assert !verify(44, public.view_of(), [], text.view_of(), signature.view_of()[0..2419])
+    assert !verify(44, public.view_of()[0..1311], [], text.view_of(), signature.view_of())
+    // A bit in the challenge, in z, and in each part of the hint.
+    for at in [0u64, 31, 32, 1000, 2335, 2336, 2415, 2416, 2419] {
+        let bad = signature.clone()
+        bad[at] = bad[at] ^ 1u8
+        assert !verify(44, public.view_of(), [], text.view_of(), bad.view_of())
+    }
+    for fill in [0u8, 0xffu8, 80u8] {
+        let bad = signature.clone()
+        for i in 2336..2420u64 { bad[i] = fill }
+        assert !verify(44, public.view_of(), [], text.view_of(), bad.view_of())
+    }
+}
+
+test "arithmetic mod q agrees with division at its edges" {
+    let edges = [0u64, 1, 2, 4095, 4096, 95232, 261888, 4190208, 4190209, 8380415, 8380416]
+    for a in edges {
+        for b in edges {
+            assert mul(a, b) == (a * b) % 8380417
+            assert add(a, b) == (a + b) % 8380417
+            assert sub(a, b) == (a + 8380417 - b) % 8380417
+        }
+        assert magnitude(a) == std.num.min(a, 8380417 - a)
+    }
+    assert reduce((1u64 << 46) - 1) == ((1u64 << 46) - 1) % 8380417
+    for level in [44u64, 87] {
+        let p = parameters(level)?
+        let r = 0u64
+        while r < 8380417 {
+            let (high, low) = decompose(r, p)
+            assert (high * 2 * p.gamma2 + low) % 8380417 == r && magnitude(low) <= p.gamma2
+            r = r + 997
+        }
+        for r in 8380417 - p.gamma2 - 2..8380417u64 {
+            let (high, low) = decompose(r, p)
+            assert (high * 2 * p.gamma2 + low) % 8380417 == r && magnitude(low) <= p.gamma2
+        }
+    }
+}
