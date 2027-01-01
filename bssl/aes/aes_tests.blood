@@ -158,6 +158,16 @@ test "GCM's counter wraps in its last four bytes only" {
     assert got == want
 }
 
+// AES-256 with an all-zero key and IV, from the GCM specification's test cases 13 and 14.
+test "published GCM vectors" {
+    let k = Aes256.new(message(32, 0, 0).view_of())
+    let (empty, first) = k.seal(message(12, 0, 0).view_of(), [], [])
+    assert empty.len() == 0 && hex(first) == "530f8afbc74536b9a963b4f1c4cb738b"
+    let (ct, tag) = k.seal(message(12, 0, 0).view_of(), [], message(16, 0, 0).view_of())
+    assert hex(ct) == "cea7403d4d606b6e074ec5d3baf39d18"
+    assert hex(tag) == "d0d1c8a799996bf0265b98b5d48ab919"
+}
+
 priv fn refused(k: Aes256, iv: Vec<u8>, aad: Vec<u8>, ct: Vec<u8>, tag: Vec<u8>) -> bool {
     k.open(iv.view_of(), aad.view_of(), ct.view_of(), tag.view_of()) is .None
 }

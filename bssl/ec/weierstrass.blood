@@ -143,8 +143,8 @@ priv fn Curve.scalar(c: Curve, data: [u8]) -> Option<[u64; 12]> requires c.bytes
 
 priv fn Curve.public(c: Curve, scalar: [u8]) -> Option<Vec<u8>> requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 {
     let .Some(k) = c.scalar(scalar) else { return .None }
+    defer std.mem.volatile_zero_slice(mut k[0..12])
     let .Some((x, y)) = c.affine(c.times(k, c.generator())) else { return .None }
-    std.mem.volatile_zero_slice(mut k[0..12])
     let out: Vec<u8> = [4u8]
     push_be(mut out, x, c.bytes)
     push_be(mut out, y, c.bytes)
@@ -154,9 +154,9 @@ priv fn Curve.public(c: Curve, scalar: [u8]) -> Option<Vec<u8>> requires c.bytes
 /// The x coordinate of d Q.
 priv fn Curve.shared(c: Curve, scalar: [u8], peer: [u8]) -> Option<Vec<u8>> requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 {
     let .Some(k) = c.scalar(scalar) else { return .None }
+    defer std.mem.volatile_zero_slice(mut k[0..12])
     let .Some(q) = c.parse(peer) else { return .None }
     let .Some((x, _)) = c.affine(c.times(k, q)) else { return .None }
-    std.mem.volatile_zero_slice(mut k[0..12])
     let out: Vec<u8> = []
     push_be(mut out, x, c.bytes)
     .Some(out)
@@ -168,7 +168,9 @@ priv fn Curve.sign(c: Curve, scalar: [u8], digest: [u8], nonce: [u8]) -> Option<
     requires c.bytes <= 48 && c.p.len >= 1 && c.p.len <= 12 && c.n.len >= 1 && c.n.len <= 12 {
     if digest.len != c.bytes { return .None }
     let .Some(d) = c.scalar(scalar) else { return .None }
+    defer std.mem.volatile_zero_slice(mut d[0..12])
     let .Some(k) = c.scalar(nonce) else { return .None }
+    defer std.mem.volatile_zero_slice(mut k[0..12])
     let .Some((x, _)) = c.affine(c.times(k, c.generator())) else { return .None }
     let n = c.n
     // x < p < 2 n and the digest is below 2 n, so one subtraction reduces each.
@@ -176,8 +178,6 @@ priv fn Curve.sign(c: Curve, scalar: [u8], digest: [u8], nonce: [u8]) -> Option<
     let z = reduce_once(n, from_be(digest), 0)
     let sum = add(n, into(n, z), mul(n, into(n, r), into(n, d)))
     let s = out_of(n, mul(n, invert(n, into(n, k)), sum))
-    std.mem.volatile_zero_slice(mut d[0..12])
-    std.mem.volatile_zero_slice(mut k[0..12])
     if is_zero(r) == 1 || is_zero(s) == 1 { return .None }
     let out: Vec<u8> = []
     push_be(mut out, r, c.bytes)
@@ -205,6 +205,8 @@ priv fn Curve.verify(c: Curve, public: [u8], digest: [u8], rs: [u8]) -> bool
 pub fn p256_public(scalar: [u8]) -> Option<Vec<u8>> { p256().public(scalar) }
 pub fn p256_shared(scalar: [u8], peer: [u8]) -> Option<Vec<u8>> { p256().shared(scalar, peer) }
 pub fn p384_public(scalar: [u8]) -> Option<Vec<u8>> { p384().public(scalar) }
+/// True if `public` is an uncompressed point on P-384.
+pub fn p384_on_curve(public: [u8]) -> bool { p384().parse(public) is .Some(_) }
 pub fn p384_shared(scalar: [u8], peer: [u8]) -> Option<Vec<u8>> { p384().shared(scalar, peer) }
 
 /// ECDSA over a 48-byte digest with a 48-byte nonce; see `Curve.sign` for what the nonce must be.

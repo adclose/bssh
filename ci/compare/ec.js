@@ -1,0 +1,161 @@
+// Writes bssl/ec's tests from what Node's crypto (OpenSSL) produces.
+const c = require('crypto'), fs = require('fs')
+const root = require('path').join(__dirname, '..', '..') + '/'
+
+const L = 2n ** 252n + 27742317777372353535851937790883648493n
+const N256 = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n
+const N384 = 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n
+const mod = (a, m) => ((a % m) + m) % m
+const pow = (b, e, m) => { let r = 1n; b = mod(b, m); while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n } return r }
+const inv = (a, m) => pow(a, m - 2n, m)
+
+// ---- tests ----
+const msg = (n, k, o) => Buffer.from(Array.from({ length: n }, (_, i) => (i * k + o) & 255))
+const M = (n, k, o) => `message(${n}, ${k}, ${o}).view_of()`
+const hx = b => b.toString('hex')
+const be = (v, n) => Buffer.from(v.toString(16).padStart(2 * n, '0'), 'hex')
+const num = b => BigInt('0x' + hx(b))
+const pk8 = (prefix, seed) => c.createPrivateKey({ key: Buffer.concat([Buffer.from(prefix, 'hex'), seed]), format: 'der', type: 'pkcs8' })
+const rawPublic = k => c.createPublicKey(k).export({ format: 'der', type: 'spki' }).subarray(-32)
+
+let t = `// Expected values were produced by OpenSSL (through Node's crypto); the ECDSA signature for a chosen
+// nonce was worked out with big integers from OpenSSL's point.
+
+namespace bec
+
+priv fn hex(data: Option<Vec<u8>>) -> str {
+    let .Some(bytes) = data else { return "none" }
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in bytes.view_of() {
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
+    }
+    out
+}
+
+priv fn message(n: u64, k: u64, c: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for i in 0..n { v.push(((i * k + c) % 256).to_u8()) }
+    v
+}
+
+priv fn bytes(text: str) -> Vec<u8> {
+    let raw = std.bytes.of_str(text)
+    let v: Vec<u8> = []
+    let i = 0u64
+    while i + 1 < raw.len() {
+        let hi = if raw[i] >= 97u8 { raw[i] - 87u8 } else { raw[i] - 48u8 }
+        let lo = if raw[i + 1] >= 97u8 { raw[i + 1] - 87u8 } else { raw[i + 1] - 48u8 }
+        v.push(hi * 16u8 + lo)
+        i = i + 2
+    }
+    v
+}
+
+test "X25519 matches OpenSSL" {
+`
+for (let n = 0; n < 4; n++) {
+  const a = msg(32, 7 + n, 1 + n), b = msg(32, 13 + n, 5 * n)
+  const ka = pk8('302e020100300506032b656e04220420', a), kb = pk8('302e020100300506032b656e04220420', b)
+  const shared = c.diffieHellman({ privateKey: ka, publicKey: c.createPublicKey(kb) })
+  t += `    assert hex(x25519_public(${M(32, 7 + n, 1 + n)})) == "${hx(rawPublic(ka))}"
+    assert hex(x25519(${M(32, 7 + n, 1 + n)}, bytes("${hx(rawPublic(kb))}").view_of())) == "${hx(shared)}"
+`
+}
+t += `    // Points of small order give no secret.
+    let zero = Vec.filled(32, 0u8)
+    assert x25519(message(32, 1, 1).view_of(), zero.view_of()) is .None
+    zero[0] = 1u8
+    assert x25519(message(32, 1, 1).view_of(), zero.view_of()) is .None
+}
+
+test "Ed25519 matches OpenSSL" {
+`
+for (const [n, len] of [0, 1, 64, 200].entries()) {
+  const seed = msg(32, 3 + n, 9 * n), m = msg(len, 5, 2)
+  const k = pk8('302e020100300506032b657004220420', seed), sig = c.sign(null, m, k)
+  t += `    {
+        assert hex(ed25519_public(${M(32, 3 + n, 9 * n)})) == "${hx(rawPublic(k))}"
+        assert hex(ed25519_sign(${M(32, 3 + n, 9 * n)}, ${M(len, 5, 2)})) == "${hx(sig)}"
+        assert ed25519_verify(bytes("${hx(rawPublic(k))}").view_of(), ${M(len, 5, 2)}, bytes("${hx(sig)}").view_of())
+    }
+`
+}
+{
+  const seed = msg(32, 3, 0), m = msg(20, 5, 2), k = pk8('302e020100300506032b657004220420', seed)
+  const sig = c.sign(null, m, k), pub = rawPublic(k)
+  const s = BigInt('0x' + hx(Buffer.from(sig.subarray(32)).reverse()))
+  const high = Buffer.concat([sig.subarray(0, 32), be(s + L, 32).reverse()])
+  t += `}
+
+test "Ed25519 refuses changes, an S past the order and bad points" {
+    let public = bytes("${hx(pub)}")
+    let good = bytes("${hx(sig)}")
+    let text = message(20, 5, 2)
+    assert ed25519_verify(public.view_of(), text.view_of(), good.view_of())
+    for at in [0u64, 31, 32, 63] {
+        let bad = good.clone()
+        bad[at] = bad[at] ^ 1u8
+        assert !ed25519_verify(public.view_of(), text.view_of(), bad.view_of())
+    }
+    assert !ed25519_verify(public.view_of(), message(20, 5, 3).view_of(), good.view_of())
+    // The same signature with S + L.
+    assert !ed25519_verify(public.view_of(), text.view_of(), bytes("${hx(high)}").view_of())
+    // y = p is not a canonical encoding; y = 2 is on no point.
+    assert !ed25519_verify(bytes("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f").view_of(), text.view_of(), good.view_of())
+    assert !ed25519_verify(bytes("0200000000000000000000000000000000000000000000000000000000000000").view_of(), text.view_of(), good.view_of())
+    assert !ed25519_verify(public.view_of(), text.view_of(), good.view_of()[0..63])
+}
+`
+}
+for (const [name, curve, n, N] of [['p256', 'prime256v1', 32, N256], ['p384', 'secp384r1', 48, N384]]) {
+  t += `\ntest "${name} keys and ECDH match OpenSSL" {\n`
+  for (const [i, d] of [be(1n, n), be(2n, n), msg(n, 7, 1), be(N - 1n, n), be(N - 2n, n)].entries()) {
+    const a = c.createECDH(curve); a.setPrivateKey(d)
+    const b = c.createECDH(curve); b.setPrivateKey(msg(n, 11, 3))
+    t += `    assert hex(${name}_public(bytes("${hx(d)}").view_of())) == "${hx(a.getPublicKey())}"
+    assert hex(${name}_shared(bytes("${hx(d)}").view_of(), bytes("${hx(b.getPublicKey())}").view_of())) == "${hx(a.computeSecret(b.getPublicKey()))}"
+`
+  }
+  const g = c.createECDH(curve); g.setPrivateKey(msg(n, 7, 1))
+  const point = g.getPublicKey(); const off = Buffer.from(point); off[off.length - 1] ^= 1
+  t += `    // Zero, the order, a short scalar, and a point that is off the curve.
+    assert ${name}_public(bytes("${hx(be(0n, n))}").view_of()) is .None
+    assert ${name}_public(bytes("${hx(be(N, n))}").view_of()) is .None
+    assert ${name}_public(message(${n - 1}, 1, 1).view_of()) is .None
+    assert ${name}_shared(message(${n}, 7, 1).view_of(), bytes("${hx(off)}").view_of()) is .None
+    assert ${name}_shared(message(${n}, 7, 1).view_of(), message(${2 * n + 1}, 0, 4).view_of()) is .None
+}
+`
+}
+{
+  const d = msg(48, 7, 1), digest = c.createHash('sha384').update('sample').digest(), k = msg(48, 5, 17)
+  const q = c.createECDH('secp384r1'); q.setPrivateKey(d)
+  const kg = c.createECDH('secp384r1'); kg.setPrivateKey(k)
+  const r = num(kg.getPublicKey().subarray(1, 49)) % N384
+  const s = inv(num(k) % N384, N384) * mod(num(digest) + r * num(d), N384) % N384
+  const ours = Buffer.concat([be(r, 48), be(s, 48)])
+  const priv = c.createPrivateKey({ key: { kty: 'EC', crv: 'P-384', d: d.toString('base64url'), x: q.getPublicKey().subarray(1, 49).toString('base64url'), y: q.getPublicKey().subarray(49).toString('base64url') }, format: 'jwk' })
+  if (!c.verify('sha384', Buffer.from('sample'), { key: c.createPublicKey(priv), dsaEncoding: 'ieee-p1363' }, ours)) throw new Error('OpenSSL refuses the vector')
+  const theirs = c.sign('sha384', Buffer.from('sample'), { key: priv, dsaEncoding: 'ieee-p1363' })
+  t += `
+test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
+    let public = bytes("${hx(q.getPublicKey())}")
+    let digest = bytes("${hx(digest)}")
+    assert hex(p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 5, 17).view_of())) == "${hx(ours)}"
+    assert p384_verify(public.view_of(), digest.view_of(), bytes("${hx(ours)}").view_of())
+    let theirs = bytes("${hx(theirs)}")
+    assert p384_verify(public.view_of(), digest.view_of(), theirs.view_of())
+    for at in [0u64, 47, 48, 95] {
+        let bad = theirs.clone()
+        bad[at] = bad[at] ^ 1u8
+        assert !p384_verify(public.view_of(), digest.view_of(), bad.view_of())
+    }
+    assert !p384_verify(public.view_of(), message(48, 1, 1).view_of(), theirs.view_of())
+    assert !p384_verify(public.view_of(), digest.view_of(), message(96, 0, 0).view_of())
+    assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 0, 0).view_of()) is .None
+}
+`
+}
+fs.writeFileSync(root + 'bssl/ec/ec_tests.blood', t)
