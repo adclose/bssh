@@ -8,7 +8,7 @@ test "a key line with a limit the server cannot enforce is not used" {
         assert usable_key("restrict ${line}") is .Some(_)
         assert usable_key("from=\"10.0.0.1\" ${line}") is .None
         assert usable_key("command=\"ls\" ${line}") is .None
-        assert usable_key("expiry-time=\"20200101\" ${line}") is .None
+        assert usable_key("expiry-time=\"20990101Z\" ${line}") is .None
         assert usable_key("cert-authority ${line}") is .None
         assert usable_key("not a key") is .None
     }

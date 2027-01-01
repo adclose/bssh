@@ -51,6 +51,8 @@ The host key is an OpenSSH private key file without a passphrase (`ssh-keygen -t
 mldsa44-ed25519`). Clients need post-quantum keys, so OpenSSH 10.7 or newer. It listens on
 127.0.0.1 unless given an address, serves 10 sessions at a time, and logs to standard error.
 
+A login has 120 seconds, and a session idle for 900 seconds is closed.
+
 It has no privilege separation and no configuration file yet, and it has not been reviewed. It runs
 with all the rights of the account that starts it: do not run it as root.
 
