@@ -31,7 +31,8 @@ layer OneUser(name: str, keys: Vec<Vec<u8>>): sshserver.Auth needs { std.sys.Std
 }
 
 /// The keys of the lines that can be honoured. A line with `from=`, an expiry, `command=`,
-/// `cert-authority` or `verify-required` is refused, not applied without it. Other options are about
+/// `cert-authority` or `verify-required` is refused, not applied without it. Certificates are not
+/// accepted at login, so a certificate's line is not used either. Other options are about
 /// forwarding, terminals and shells, which this server does not have at all.
 priv fn authorized(text: str) -> Vec<Vec<u8>> needs { std.sys.Stdio, sshkey.Entropy } {
     let keys: Vec<Vec<u8>> = []
@@ -60,6 +61,7 @@ priv fn usable(line: str) -> Option<Vec<u8>> needs { sshkey.Entropy } fails { ss
     if o.from_hosts is .Some(_) || o.force_command is .Some(_) || o.valid_before != 0 || o.cert_authority || o.require_verify {
         return .None
     }
+    if found.key.is_cert() { return .None }
     .Some(found.key.to_blob()?)
 }
 
@@ -107,21 +109,22 @@ priv fn serve(listener: std.os.Fd, config: Config) needs { std.sys.Net, std.sys.
 
 /// Everything that can fail before serving: the arguments, the files and the socket.
 priv fn start(args: Vec<str>) -> Option<(std.os.Fd, Config)> needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.os.Libc, sshkey.Entropy }
-    fails { std.sys.IoError, std.Malformed, std.Overflow, std.os.Errno, sshkey.KeyErr, bssh.SshErr, sshserver.ConnErr } {
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.os.Errno, sshkey.KeyErr, bssh.SshErr } {
     if args.len() < 5 || args.len() > 6 { return .None }
     let port = std.num.parse_u64(args[0])?
     if port > 65535 { return .None }
     let file = std.sys.Fs.read(args[1])?
     defer std.mem.volatile_zero(mut file)
     let (host_key, _) = sshkey.Key.from_private_file(file.view_of())?
-    // Fail now, not at the first connection: not every key can be a host key.
-    let held: Vec<sshkey.Key> = []
-    held.push(host_key.clone())
-    let _ = sshserver.Connection.new(move held)?
+    // Fail now, not at the first connection.
+    if host_key.is_cert() {
+        std.sys.Stdio.eprintln("bsshd: a certificate cannot be used as the host key")
+        fail std.Malformed { at: 0u64 }
+    }
     let keys = authorized(std.sys.Fs.read_text(args[3])?)
     if keys.len() == 0 {
         std.sys.Stdio.eprintln("bsshd: no usable key in ${args[3]}")
-        return .None
+        fail std.Malformed { at: 0u64 }
     }
     // Held for as long as the process runs.
     let root = std.os.DirFd.open_path_bytes(std.bytes.of_str(args[4]).view_of(), true)?.into_raw()
