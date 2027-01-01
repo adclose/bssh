@@ -5,7 +5,7 @@ namespace sshnet
 
 const READ_MAX: u64 = 32768
 
-/// As `LoginGraceTime` and an idle limit, in seconds.
+/// As `LoginGraceTime` and an idle limit, in seconds. 0 means no limit, as in OpenSSH.
 @derive(Copy)
 pub struct Limits {
     pub login_grace: u64 = 120,
@@ -24,19 +24,37 @@ pub enum End {
 }
 
 
-priv fn send(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
-    let sent: Result<(), std.sys.IoError> = try std.sys.Net.send(fd, bytes)
+/// No limit set: long enough that it never comes.
+const FOREVER: u64 = 2147483647
+
+priv fn seconds(limit: u64) -> u64 { if limit == 0 { FOREVER } else { std.num.min(limit, FOREVER) } }
+
+/// Writes all of `bytes` within `wait` seconds. A peer that stops reading must not hold the
+/// connection for ever, so the write runs in its own task and is cancelled when the time is up.
+priv fn send(fd: std.os.Fd, bytes: [u8], wait: u64) -> bool needs { std.sys.Net, std.tasks.Tasks } {
+    let sent: Result<(), std.sys.IoError> = try {
+        try {
+            with_timeout(std.time.seconds(wait.to_i64())) { std.sys.Net.send(fd, bytes)? }
+        } catch {
+            std.tasks.Timeout { .. } => return false
+            _ => ?
+        }
+    }
     sent.is_ok()
 }
 
 /// Sends everything the connection has to say, until `feed([])` adds nothing. A reason to stop, if
 /// there is one.
-priv fn flush(fd: std.os.Fd, mut c: sshserver.Connection) -> Option<End> needs { std.sys.Net, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
+priv fn flush(fd: std.os.Fd, mut c: sshserver.Connection, wait: u64) -> Option<End> needs { std.sys.Net, std.tasks.Tasks, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
     while true {
         let out = c.take_output()
         if out.len() == 0 { break }
-        if !send(fd, out.view_of()) { return .Some(.Network) }
-        if !feed(mut c, []) { return .Some(.Protocol) }
+        if !send(fd, out.view_of(), wait) { return .Some(.Network) }
+        if !feed(mut c, []) {
+            // Tell the peer why, if it is still listening.
+            let _ = send(fd, c.take_output().view_of(), wait)
+            return .Some(.Protocol)
+        }
     }
     .None
 }
@@ -58,23 +76,23 @@ pub fn pump(fd: std.os.Fd, mut c: sshserver.Connection, limits: Limits)
     -> End needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
     let started = std.sys.Clock.now()
     while true {
-        if flush(fd, mut c) is .Some(end) { return end }
-
         // Before login the clock runs from the start of the connection, so sending a little at a
         // time does not hold it open. After login it runs from the last bytes received.
         let login = c.user().is_none()
         let wait = if login {
             let spent = (std.sys.Clock.now() - started) / 1_000_000_000u64
-            if spent >= limits.login_grace { return .LoginTimedOut }
-            limits.login_grace - spent
+            let grace = seconds(limits.login_grace)
+            if spent >= grace { return .LoginTimedOut }
+            grace - spent
         } else {
-            limits.idle
+            seconds(limits.idle)
         }
+        if flush(fd, mut c, wait) is .Some(end) { return end }
 
         // The read runs in its own task, so that it can be cancelled when the time is up.
         let got: Result<std.bytes.Bytes, std.sys.IoError> = try {
             try {
-                with_timeout(std.time.seconds(std.num.min(wait, 86400u64).to_i64())) { receive(fd)? }
+                with_timeout(std.time.seconds(wait.to_i64())) { receive(fd)? }
             } catch {
                 std.tasks.Timeout { .. } => return if login { .LoginTimedOut } else { .Idle }
                 _ => ?
@@ -83,8 +101,7 @@ pub fn pump(fd: std.os.Fd, mut c: sshserver.Connection, limits: Limits)
         let buf = try { got? } catch { std.sys.IoError { .. } => return .Network }
         if buf.len() == 0 { return .Closed }
         if !feed(mut c, buf.view_of()) {
-            // Tell the peer why, if it is still listening.
-            let _ = send(fd, c.take_output().view_of())
+            let _ = send(fd, c.take_output().view_of(), wait)
             return .Protocol
         }
     }
@@ -99,7 +116,7 @@ pub struct Gate {
 
 pub fn Gate.new(most: u64) -> Gate { Gate { open: std.sync.Atomic.new(0u64), most } }
 
-/// True if there is room; each true must be matched by one `leave`.
+/// True if there is room; each true must be matched by one `leave`. An extra `leave` is ignored.
 pub fn Gate.enter(g: Gate) -> bool {
     if g.open.fetch_add(1u64, std.sync.Ordering.AcqRel) < g.most { return true }
     g.leave()
@@ -107,5 +124,10 @@ pub fn Gate.enter(g: Gate) -> bool {
 }
 
 pub fn Gate.leave(g: Gate) {
-    let _ = g.open.fetch_add(std.u64.MAX, std.sync.Ordering.AcqRel)
+    let now = g.open.load(std.sync.Ordering.Acquire)
+    while now > 0 {
+        let (seen, done) = g.open.compare_exchange(now, now - 1, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+        if done { break }
+        now = seen
+    }
 }
