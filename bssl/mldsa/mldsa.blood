@@ -425,9 +425,11 @@ priv fn attempt(p: Set, k: Pair, mu: [u8], seed: [u8], kappa: u64) -> Option<Vec
             high[i] = h
         }
         encode(mut w1, high, p.w1_bits)
+        wipe_poly(mut high)
         w.push(move f)
     }
     defer wipe_vector(mut w)
+    defer std.mem.volatile_zero(mut w1)
     let challenge = hash(mu, w1.view_of(), p.challenge)
     let c = sample_challenge(challenge.view_of(), p)
     ntt(mut c)
@@ -457,27 +459,45 @@ priv fn attempt(p: Set, k: Pair, mu: [u8], seed: [u8], kappa: u64) -> Option<Vec
     }
     if bad.black_box() != 0 { return .None }
 
-    let hints: Vec<u8> = Vec.filled(p.omega + p.k, 0u8)
+    // Which coefficients need a hint is worked out for all of them before anything is decided: a
+    // rejected attempt shows only that it was rejected.
+    let marks: Vec<u8> = Vec.filled(256 * p.k, 0u8)
+    defer std.mem.volatile_zero(mut marks)
     let count = 0u64
     for r in 0..p.k {
         let ct0 = times(c, k.t0[r])
         for i in 0..256u64 {
-            if magnitude(ct0[i]) >= p.gamma2 { return .None }
+            bad = bad | ((p.gamma2 - 1).wrapping_sub(magnitude(ct0[i])) >> 63)
             let (without, _) = decompose(w[r][i], p)
             let (with, _) = decompose(add(w[r][i], ct0[i]), p)
-            if with != without {
-                if count >= p.omega { return .None }
-                hints[count] = i.to_u8()
-                count = count + 1
+            let x = with ^ without
+            let mark = (x | 0u64.wrapping_sub(x)) >> 63
+            marks[256 * r + i] = mark.to_u8()
+            count = count + mark
+        }
+        wipe_poly(mut ct0)
+    }
+    bad = bad | (p.omega.wrapping_sub(count) >> 63)
+    if bad.black_box() != 0 { return .None }
+
+    // Accepted, so the hints are part of the signature and public.
+    let hints: Vec<u8> = Vec.filled(p.omega + p.k, 0u8)
+    let at = 0u64
+    for r in 0..p.k {
+        for i in 0..256u64 {
+            if marks[256 * r + i] != 0u8 && at < p.omega {
+                hints[at] = i.to_u8()
+                at = at + 1
             }
         }
-        hints[p.omega + r] = count.to_u8()
+        hints[p.omega + r] = at.to_u8()
     }
 
     for s in 0..p.l {
         let packed = zero_poly()
         for i in 0..256u64 { packed[i] = sub(p.gamma1, z[s][i]) }
         encode(mut out, packed, p.z_bits)
+        wipe_poly(mut packed)
     }
     for x in hints.view_of() { out.push(x) }
     .Some(out)
