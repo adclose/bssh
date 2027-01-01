@@ -9,6 +9,9 @@ The repository was called `bssh`; old links still resolve.
 
 ## bssh
 
+From `main` (not yet in a tag), `sshkey` also needs `bssl/sha2`:
+`blood pkg add https://github.com/adclose/bssh-bssl.git --branch main --path bssl/sha2 --name bsha2`
+
 An **unofficial** translation of parts of [OpenSSH](https://www.openssh.com/) into
 [Blood](https://github.com/anomalyco/blood). Not affiliated with or endorsed by the OpenSSH project.
 Translated from `openssh-portable` at `ff2488f5da81687e579b8ff3152755a85b82b4d0`.

@@ -232,13 +232,6 @@ int bssh_p384_verify(const unsigned char *pub, size_t publen,
     return ret;
 }
 
-int bssh_bcrypt_pbkdf(const unsigned char *pass, size_t passlen,
-    const unsigned char *salt, size_t saltlen, unsigned int rounds,
-    unsigned char *key, size_t keylen) {
-    return bssh_bcrypt_pbkdf_raw((const char *)pass, passlen, salt, saltlen,
-        key, keylen, rounds) == 0 ? 1 : -1;
-}
-
 /*
  * AES-256 for private key files. gcm: 12-byte IV, 16-byte tag.
  * ctr: 16-byte IV, no tag. out has the length of in.

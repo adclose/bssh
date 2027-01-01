@@ -15,7 +15,6 @@ extern service Ossl {
     fn p384_generate(mut sk: [u8], mut pk: [u8]) -> i32 = "bssh_p384_generate"
     fn p384_sign(sk: [u8], pk: [u8], msg: [u8], mut sig: [u8]) -> i32 = "bssh_p384_sign"
     fn p384_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 = "bssh_p384_verify"
-    fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) -> i32 = "bssh_bcrypt_pbkdf"
     fn aes256(gcm: i32, encrypt: i32, key: [u8], iv: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 = "bssh_aes256"
     fn padding(mut out: [u8]) -> i32 = "bssh_padding"
     fn mlkem_public(seed: [u8], mut pk: [u8]) -> i32 = "bssh_mlkem_public"

@@ -725,9 +725,9 @@ priv fn cipher_iv_len(cipher: [u8]) -> u64 fails { KeyErr } {
 }
 
 /// `bcrypt_pbkdf` filling `out` with the cipher key followed by the IV.
-priv fn derive(passphrase: [u8], salt: [u8], rounds: u32, mut out: [u8]) needs { Ossl } fails { KeyErr } {
+priv fn derive(passphrase: [u8], salt: [u8], rounds: u32, mut out: [u8]) fails { KeyErr } {
     if passphrase.len == 0 { fail KeyErr.WrongPassphrase }
-    ok(Ossl.bcrypt_pbkdf(passphrase, salt, rounds, mut out))?
+    bcrypt_pbkdf(passphrase, salt, rounds, mut out)?
 }
 
 priv fn private_file(k: Key, comment: str, passphrase: [u8], rounds: u32) -> std.bytes.Bytes needs { Ossl } fails { KeyErr, bssh.SshErr } {

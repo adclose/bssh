@@ -3,11 +3,11 @@
 namespace bsha2
 
 priv fn hex(data: Vec<u8>) -> str {
-    let digits = std.bytes.of_str("0123456789abcdef")
+    let digits = "0123456789abcdef"
     let out = ""
     for x in data.view_of() {
-        out.push_byte(digits[(x >> 4).to_u64()])
-        out.push_byte(digits[(x & 15u8).to_u64()])
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
     }
     out
 }

@@ -12,11 +12,13 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 - **Not constant-time unless shown to be.** The compiler may turn branch-free source into branches,
   and nobody has measured the binaries.
 - Not reviewed independently. Written with AI assistance (Claude).
-- **bssh does not use it.** bssh keeps calling the real OpenSSL, and must until a stage here has been
-  reviewed and the change is decided on purpose.
+- bssh uses it for one thing so far: SHA-512 inside `bcrypt_pbkdf` (passphrase-protected key files).
+  Everything else still calls the real OpenSSL.
 
 ## Rules
 
+- **All product code is Blood.** Other code is for testing and validation only. `ci/blood-only.sh`
+  enforces it and lists the C still to be replaced.
 - A translation is a derived work: keep each file's copyright and license notice and ship the
   Apache 2.0 license (`bssl/LICENSE`).
 - Each stage is checked against published test vectors and against OpenSSL itself.
@@ -39,3 +41,13 @@ very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 | 10 | EVP and provider interfaces, command-line tool, OpenSSL's own tests | |
 
 Each stage is planned in detail when it starts; the order may change.
+
+## C still in the product
+
+| File | What it does | Replaced by |
+| --- | --- | --- |
+| `keys/shim.c`, `keys/ossl.h` | calls into OpenSSL's `libcrypto` | stages 2 to 7, an algorithm at a time |
+| `keys/entropy.c` | reads machine state to mix into randomness | Blood, not yet started |
+
+Moving an algorithm off `libcrypto` takes it out of the FIPS validated module. Decide that for each
+one when its stage is done and reviewed.
