@@ -1,9 +1,9 @@
 // Expected keys were produced by the C this replaces: OpenSSH's bcrypt_pbkdf.c over OpenSSL's SHA-512.
-// Tests call through `provide { Ossl }` for SHA-512 and random bytes.
+// Tests call through `provide { Entropy }` for SHA-512 and random bytes.
 
 namespace sshkey
 
-priv fn derived_hex(pass: Vec<u8>, salt: Vec<u8>, rounds: u32, n: u64) -> str needs { Ossl } fails { KeyErr } {
+priv fn derived_hex(pass: Vec<u8>, salt: Vec<u8>, rounds: u32, n: u64) -> str needs { Entropy } fails { KeyErr } {
     let key: Vec<u8> = Vec.filled(n, 0u8)
     bcrypt_pbkdf(pass.view_of(), salt.view_of(), rounds, mut key)?
     let digits = "0123456789abcdef"
@@ -16,7 +16,7 @@ priv fn derived_hex(pass: Vec<u8>, salt: Vec<u8>, rounds: u32, n: u64) -> str ne
 }
 
 test "bcrypt_pbkdf gives the keys the C gave" {
-    provide { Ossl } {
+    provide { Entropy } {
         assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 4u32, 32)? == "5bbf0cc293587f1c3635555c27796598d47e579071bf427e9d8fbe842aba34d9"
         assert derived_hex(std.bytes.of_str("password"), [0u8], 4u32, 16)? == "c12b566235eee04c212598970a579a67"
         assert derived_hex([0u8], std.bytes.of_str("salt"), 4u32, 16)? == "6051be18c2f4f82cbf0efee5471b4bb9"
@@ -28,7 +28,7 @@ test "bcrypt_pbkdf gives the keys the C gave" {
 }
 
 test "a key length that ends a block early, and a passphrase longer than one SHA-512 block" {
-    provide { Ossl } {
+    provide { Entropy } {
         assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 2u32, 67)? == "75783dcf09aff036554418eb8b58eddd337168124416834a96e5069d5ddec35ba65af7a5c6c33fc90fda520cb0af3354dadc7c9403453068f67634f858bbcec95f6d8e"
         let long: Vec<u8> = Vec.filled(200, 120u8)
         assert derived_hex(long, std.bytes.of_str("salt"), 2u32, 48)? == "584ff71654893db4439af19e5ebc2fe6834e8e761a335e4f57e7c88edd6844400403740a425175b2ae6c47ad99ce3af9"
@@ -36,7 +36,7 @@ test "a key length that ends a block early, and a passphrase longer than one SHA
 }
 
 /// Whether the input is refused and the key, if any, no longer holds what it did.
-priv fn kdf_refused(pass: u64, salt: u64, rounds: u32, n: u64) -> bool needs { Ossl } {
+priv fn kdf_refused(pass: u64, salt: u64, rounds: u32, n: u64) -> bool needs { Entropy } {
     let p: Vec<u8> = Vec.filled(pass, 1u8)
     let s: Vec<u8> = Vec.filled(salt, 1u8)
     let key: Vec<u8> = Vec.filled(n, 0u8)
@@ -46,7 +46,7 @@ priv fn kdf_refused(pass: u64, salt: u64, rounds: u32, n: u64) -> bool needs { O
 }
 
 test "bcrypt_pbkdf refuses empty or oversized input and overwrites the key" {
-    provide { Ossl } {
+    provide { Entropy } {
         assert kdf_refused(1, 1, 0u32, 16)
         assert kdf_refused(0, 1, 1u32, 16)
         assert kdf_refused(1, 0, 1u32, 16)
@@ -57,7 +57,7 @@ test "bcrypt_pbkdf refuses empty or oversized input and overwrites the key" {
 }
 
 test "key lengths around the 32-byte block, up to the largest allowed" {
-    provide { Ossl } {
+    provide { Entropy } {
         assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 31)? == "7af41469e52860da49debfaa6a4e12a2cb857b907b2bb20d2902a9ccd424ad"
         assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 32)? == "7af41469e52860da49debfaa6a4e12a2cb857b907b2bb20d2902a9ccd424adb1"
         assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 33)? == "7aecf4a3148069a4e52b28a060c4da05492ede72bf0caa4f6a2a4e5f1252a24ccb"
@@ -69,7 +69,7 @@ test "key lengths around the 32-byte block, up to the largest allowed" {
 }
 
 test "a zero byte in the passphrase counts, and the longest salt is accepted" {
-    provide { Ossl } {
+    provide { Entropy } {
         assert derived_hex([112u8, 97, 0, 115, 115], std.bytes.of_str("salt"), 1u32, 32)? == "ea214b55dd652a969ce1d58deb07a65387dbbda277fdb0dd232aedbe721db8a1"
         assert derived_hex(std.bytes.of_str("pa"), std.bytes.of_str("salt"), 1u32, 32)? == "2061cffca7eab48d41aa80cb36a52b37437e488bf176953d6755db1c3e2aa916"
         assert derived_hex(std.bytes.of_str("password"), Vec.filled(1 << 20, 115u8), 1u32, 32)? == "89ed8ae9dc7f7135ef00a119a547911a6437d9ec5073690f71c1c2fd38aec97c"

@@ -120,7 +120,7 @@ fn AuthState.advance(mut a: AuthState, m: Method) -> bool {
 priv enum KeyResult { Signed, Confirmed, No }
 
 /// `userauth_pubkey`. A query (no signature) is answered with PK_OK through `reply`.
-fn check_public_key(a: AuthState, allowed: sshkey.Algorithms, session_id: [u8], user: [u8], mut body: bssh.SshBuf, mut reply: bssh.SshBuf, mut key_out: Vec<u8>) -> KeyResult needs { Auth, sshkey.Ossl } fails { bssh.SshErr } {
+fn check_public_key(a: AuthState, allowed: sshkey.Algorithms, session_id: [u8], user: [u8], mut body: bssh.SshBuf, mut reply: bssh.SshBuf, mut key_out: Vec<u8>) -> KeyResult needs { Auth, sshkey.Entropy } fails { bssh.SshErr } {
     let signed = body.get_u8()? != 0u8
     let algorithm = body.get_cstring()?
     let blob = body.get_string()?

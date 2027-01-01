@@ -92,12 +92,12 @@ priv fn Connection.wrap(move transport: sshtransport.Transport) -> Connection {
 
 /// A server that does not hold its private host keys: see `signature_request`.
 /// Post-quantum only.
-pub fn Connection.new_external(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+pub fn Connection.new_external(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Entropy } fails { ConnErr } {
     Connection.new_external_with(move host_keys, sshkey.Algorithms {})?
 }
 
 /// The same with the algorithms in `allowed`, for host keys, key exchange and user keys.
-pub fn Connection.new_external_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+pub fn Connection.new_external_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Connection needs { sshkey.Entropy } fails { ConnErr } {
     let made: Option<sshtransport.Transport> = try sshtransport.Transport.server_external_with(move host_keys, allowed)
     match move made {
         .Some(transport) => Connection.wrap(move transport),
@@ -111,7 +111,7 @@ pub fn Connection.signature_request(c: Connection) -> Option<sshtransport.SignRe
 }
 
 /// Gives the signature asked for. Then call `feed`, with no bytes if there are none.
-pub fn Connection.sign_reply(mut c: Connection, signature: [u8]) needs { sshkey.Ossl } fails { ConnErr } {
+pub fn Connection.sign_reply(mut c: Connection, signature: [u8]) needs { sshkey.Entropy } fails { ConnErr } {
     if c.dead { fail ConnErr.Closed }
     let done: Option<()> = try c.transport.sign_reply(signature)
     if done.is_none() {
@@ -122,12 +122,12 @@ pub fn Connection.sign_reply(mut c: Connection, signature: [u8]) needs { sshkey.
 
 /// A server with one or more plain private host keys.
 /// Post-quantum only.
-pub fn Connection.new(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+pub fn Connection.new(move host_keys: Vec<sshkey.Key>) -> Connection needs { sshkey.Entropy } fails { ConnErr } {
     Connection.new_with(move host_keys, sshkey.Algorithms {})?
 }
 
 /// The same with the algorithms in `allowed`, for host keys, key exchange and user keys.
-pub fn Connection.new_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Connection needs { sshkey.Ossl } fails { ConnErr } {
+pub fn Connection.new_with(move host_keys: Vec<sshkey.Key>, allowed: sshkey.Algorithms) -> Connection needs { sshkey.Entropy } fails { ConnErr } {
     let made: Option<sshtransport.Transport> = try sshtransport.Transport.server_with(move host_keys, allowed)
     match move made {
         .Some(transport) => Connection.wrap(move transport),
@@ -146,7 +146,7 @@ pub fn Connection.user(c: Connection) -> Option<Vec<u8>> {
 pub fn Connection.kex_count(c: Connection) -> u64 { c.transport.kex_count() }
 
 /// Replaces the keys. There is no clock here, so the caller does this by time.
-pub fn Connection.rekey(mut c: Connection) needs { sshkey.Ossl } fails { ConnErr } {
+pub fn Connection.rekey(mut c: Connection) needs { sshkey.Entropy } fails { ConnErr } {
     let started: Option<()> = try c.transport.start_rekey()
     if started.is_none() { fail ConnErr.Transport }
 }
@@ -164,7 +164,7 @@ pub fn Connection.close(mut c: Connection) needs { sshsftp.Storage } {
 
 /// Takes bytes from the client. Then send what `take_output` returns, and call `feed` with no
 /// bytes until nothing more comes out. After any failure send the remaining output and `close`.
-pub fn Connection.feed(mut c: Connection, data: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr } {
+pub fn Connection.feed(mut c: Connection, data: [u8]) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { ConnErr } {
     if c.dead { fail ConnErr.Closed }
     c.dead = true
     let result: Option<ConnErr> = c.process(data)
@@ -178,7 +178,7 @@ pub fn Connection.feed(mut c: Connection, data: [u8]) needs { sshkey.Ossl, Auth,
     c.dead = false
 }
 
-priv fn Connection.process(mut c: Connection, data: [u8]) -> Option<ConnErr> needs { sshkey.Ossl, Auth, sshsftp.Storage } {
+priv fn Connection.process(mut c: Connection, data: [u8]) -> Option<ConnErr> needs { sshkey.Entropy, Auth, sshsftp.Storage } {
     let at: u64 = 0
     loop {
         let n = std.num.min(data.len - at, FEED_STEP)
@@ -205,7 +205,7 @@ priv fn Connection.process(mut c: Connection, data: [u8]) -> Option<ConnErr> nee
     .None
 }
 
-priv fn Connection.send(mut c: Connection, m: bssh.SshBuf) needs { sshkey.Ossl } fails { ConnErr } {
+priv fn Connection.send(mut c: Connection, m: bssh.SshBuf) needs { sshkey.Entropy } fails { ConnErr } {
     let sent: Option<()> = try c.transport.send(m.ptr())
     if sent.is_none() { fail ConnErr.Transport }
 }
@@ -216,7 +216,7 @@ priv fn message(kind: u8) -> bssh.SshBuf fails { bssh.SshErr } {
     m
 }
 
-priv fn Connection.on_message(mut c: Connection, payload: [u8]) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr } {
+priv fn Connection.on_message(mut c: Connection, payload: [u8]) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { ConnErr } {
     try {
         let body = bssh.SshBuf.from(payload)?
         let kind = body.get_u8()?
@@ -244,7 +244,7 @@ priv fn Connection.on_message(mut c: Connection, payload: [u8]) needs { sshkey.O
     }
 }
 
-priv fn Connection.on_service(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl } fails { ConnErr, bssh.SshErr } {
+priv fn Connection.on_service(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Entropy } fails { ConnErr, bssh.SshErr } {
     let service = body.get_cstring()?
     if body.len() != 0 || c.auth.done || service != std.bytes.of_str("ssh-userauth") { fail ConnErr.Protocol }
     c.userauth = true
@@ -254,7 +254,7 @@ priv fn Connection.on_service(mut c: Connection, mut body: bssh.SshBuf) needs { 
 }
 
 /// `input_userauth_request` and `userauth_finish`.
-priv fn Connection.on_userauth(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
+priv fn Connection.on_userauth(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Entropy, Auth } fails { ConnErr, bssh.SshErr } {
     let user = body.get_cstring()?
     let service = body.get_cstring()?
     let method = body.get_cstring()?
@@ -308,7 +308,7 @@ priv fn Connection.on_userauth(mut c: Connection, mut body: bssh.SshBuf) needs {
     c.decide(user, name, succeeded)?
 }
 
-priv fn Connection.on_info_response(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
+priv fn Connection.on_info_response(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Entropy, Auth } fails { ConnErr, bssh.SshErr } {
     if !c.auth.asked { fail ConnErr.Protocol }
     c.auth.asked = false
     let user = c.auth.user.clone()
@@ -318,7 +318,7 @@ priv fn Connection.on_info_response(mut c: Connection, mut body: bssh.SshBuf) ne
 }
 
 /// `userauth_finish`: records the outcome of one attempt and tells the client.
-priv fn Connection.decide(mut c: Connection, user: [u8], name: str, succeeded: Option<Method>) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
+priv fn Connection.decide(mut c: Connection, user: [u8], name: str, succeeded: Option<Method>) needs { sshkey.Entropy, Auth } fails { ConnErr, bssh.SshErr } {
     let partial = false
     if succeeded is .Some(m) {
         if c.auth.advance(m) {
@@ -344,7 +344,7 @@ priv fn Connection.decide(mut c: Connection, user: [u8], name: str, succeeded: O
     c.send(failure)?
 }
 
-priv fn Connection.on_connection(mut c: Connection, kind: u8, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth, sshsftp.Storage } fails { ConnErr, bssh.SshErr, sshsftp.SftpErr } {
+priv fn Connection.on_connection(mut c: Connection, kind: u8, mut body: bssh.SshBuf) needs { sshkey.Entropy, Auth, sshsftp.Storage } fails { ConnErr, bssh.SshErr, sshsftp.SftpErr } {
     if kind == MSG_GLOBAL_REQUEST {
         let request = body.get_cstring()?
         let want_reply = body.get_u8()? != 0u8
@@ -390,13 +390,13 @@ priv fn Connection.on_connection(mut c: Connection, kind: u8, mut body: bssh.Ssh
     }
 }
 
-priv fn Connection.send_channel(mut c: Connection, kind: u8) needs { sshkey.Ossl } fails { ConnErr, bssh.SshErr } {
+priv fn Connection.send_channel(mut c: Connection, kind: u8) needs { sshkey.Entropy } fails { ConnErr, bssh.SshErr } {
     let m = message(kind)?
     m.put_u32(c.channel.remote_id)?
     c.send(m)?
 }
 
-priv fn Connection.on_open(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl } fails { ConnErr, bssh.SshErr } {
+priv fn Connection.on_open(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Entropy } fails { ConnErr, bssh.SshErr } {
     let kind = body.get_cstring()?
     let remote_id = body.get_u32()?
     let window = body.get_u32()?.to_u64()
@@ -427,7 +427,7 @@ priv fn Connection.on_open(mut c: Connection, mut body: bssh.SshBuf) needs { ssh
 }
 
 /// The only request granted is the `sftp` subsystem, once.
-priv fn Connection.on_request(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Ossl, Auth } fails { ConnErr, bssh.SshErr } {
+priv fn Connection.on_request(mut c: Connection, mut body: bssh.SshBuf) needs { sshkey.Entropy, Auth } fails { ConnErr, bssh.SshErr } {
     let request = body.get_cstring()?
     let want_reply = body.get_u8()? != 0u8
     let ok = false
@@ -446,7 +446,7 @@ priv fn Connection.on_request(mut c: Connection, mut body: bssh.SshBuf) needs { 
 
 /// Moves subsystem output into the channel as far as the window allows, returns window to the
 /// peer, and ends the channel once the peer has finished and everything is sent.
-priv fn Connection.pump(mut c: Connection) needs { sshkey.Ossl, sshsftp.Storage } fails { ConnErr } {
+priv fn Connection.pump(mut c: Connection) needs { sshkey.Entropy, sshsftp.Storage } fails { ConnErr } {
     try {
         if !c.channel.open || !c.channel.sftp || c.channel.sent_close { return }
         let drained = false

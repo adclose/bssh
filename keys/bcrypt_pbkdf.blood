@@ -306,9 +306,9 @@ priv fn bcrypt_hash(sha2pass: [u8], sha2salt: [u8], mut out: [u8; 32]) requires 
 /// Fills `key` from the passphrase and salt. An empty input, no rounds, or more than 1024 bytes of
 /// key fails, and `key` is then filled with random bytes, as the original does, so that a caller
 /// who ignores the failure does not get a known key.
-priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) needs { Ossl } fails { KeyErr } {
+priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) needs { Entropy } fails { KeyErr } {
     if rounds == 0u32 || pass.len == 0 || salt.len == 0 || salt.len > 1 << 20 || key.len == 0 || key.len > 1024 {
-        ok(ossl_random(mut key))?
+        ok(crypto_random(mut key))?
         fail KeyErr.CryptoError
     }
     let size = key.len

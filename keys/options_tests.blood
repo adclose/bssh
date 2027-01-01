@@ -58,7 +58,7 @@ test "bad options are refused" {
 }
 
 test "authorized_keys lines" {
-    provide { Ossl } {
+    provide { Entropy } {
         let key = Key.generate(.Mldsa44Ed25519)?
         let line = key.to_line()?
         let plain = AuthorizedKey.parse("$line me@host\n")?
