@@ -5,6 +5,7 @@ const root = require('path').join(__dirname, '..', '..') + '/'
 const L = 2n ** 252n + 27742317777372353535851937790883648493n
 const N256 = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n
 const N384 = 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973n
+const N521 = 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409n
 const mod = (a, m) => ((a % m) + m) % m
 const pow = (b, e, m) => { let r = 1n; b = mod(b, m); while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n } return r }
 const inv = (a, m) => pow(a, m - 2n, m)
@@ -138,11 +139,12 @@ test "Ed25519 refuses every public key of small order" {
 }
 `
 }
-for (const [name, curve, n, N] of [['p256', 'prime256v1', 32, N256], ['p384', 'secp384r1', 48, N384]]) {
+for (const [name, curve, n, N] of [['p256', 'prime256v1', 32, N256], ['p384', 'secp384r1', 48, N384], ['p521', 'secp521r1', 66, N521]]) {
   t += `\ntest "${name} keys and ECDH match OpenSSL" {\n`
   for (const [i, d] of [be(1n, n), be(2n, n), msg(n, 7, 1), be(N - 1n, n), be(N - 2n, n)].entries()) {
     const a = c.createECDH(curve); a.setPrivateKey(d)
-    const b = c.createECDH(curve); b.setPrivateKey(msg(n, 11, 3))
+    const bd = n === 66 ? be(0x1fe, n) : msg(n, 11, 3)
+    const b = c.createECDH(curve); b.setPrivateKey(bd)
     t += `    assert hex(${name}_public(bytes("${hx(d)}").view_of())) == "${hx(a.getPublicKey())}"
     assert hex(${name}_shared(bytes("${hx(d)}").view_of(), bytes("${hx(b.getPublicKey())}").view_of())) == "${hx(a.computeSecret(b.getPublicKey()))}"
 `
@@ -158,68 +160,76 @@ for (const [name, curve, n, N] of [['p256', 'prime256v1', 32, N256], ['p384', 's
 }
 `
 }
-{
-  const d = msg(48, 7, 1), digest = c.createHash('sha384').update('sample').digest(), k = msg(48, 5, 17)
-  const q = c.createECDH('secp384r1'); q.setPrivateKey(d)
-  const kg = c.createECDH('secp384r1'); kg.setPrivateKey(k)
-  const r = num(kg.getPublicKey().subarray(1, 49)) % N384
-  const s = inv(num(k) % N384, N384) * mod(num(digest) + r * num(d), N384) % N384
-  const ours = Buffer.concat([be(r, 48), be(s, 48)])
-  const priv = c.createPrivateKey({ key: { kty: 'EC', crv: 'P-384', d: d.toString('base64url'), x: q.getPublicKey().subarray(1, 49).toString('base64url'), y: q.getPublicKey().subarray(49).toString('base64url') }, format: 'jwk' })
-  if (!c.verify('sha384', Buffer.from('sample'), { key: c.createPublicKey(priv), dsaEncoding: 'ieee-p1363' }, ours)) throw new Error('OpenSSL refuses the vector')
-  const bigS = inv(num(k) % N384, N384) * mod(num(Buffer.alloc(48, 255)) + r * num(d), N384) % N384
-  const bigSig = Buffer.concat([be(r, 48), be(bigS, 48)])
-  const theirs = c.sign('sha384', Buffer.from('sample'), { key: priv, dsaEncoding: 'ieee-p1363' })
+for (const [name, hash, curve, crv, n, N] of [['p256', 'sha256', 'prime256v1', 'P-256', 32, N256], ['p384', 'sha384', 'secp384r1', 'P-384', 48, N384], ['p521', 'sha512', 'secp521r1', 'P-521', 66, N521]]) {
+  const d = msg(n, 7, 1)
+  const rawDigest = c.createHash(hash).update('sample').digest()
+  // P-521's order is 66 bytes but SHA-512 is 64: pad to the order length, as ECDSA truncation leaves it.
+  const digest = n > rawDigest.length ? Buffer.concat([Buffer.alloc(n - rawDigest.length), rawDigest]) : rawDigest
+  // The nonce must be a scalar in [1, n - 1]; P-521's order is only just over 2^520, so a pattern
+  // that begins with 0x11 is out of range there. Start small for it, keep the old one elsewhere.
+  const kp = n === 66 ? 1 : 5
+  const koff = n === 66 ? 1 : 17
+  const k = msg(n, kp, koff)
+  const q = c.createECDH(curve); q.setPrivateKey(d)
+  const kg = c.createECDH(curve); kg.setPrivateKey(k)
+  const r = num(kg.getPublicKey().subarray(1, n + 1)) % N
+  const s = inv(num(k) % N, N) * mod(num(digest) + r * num(d), N) % N
+  const ours = Buffer.concat([be(r, n), be(s, n)])
+  const priv = c.createPrivateKey({ key: { kty: 'EC', crv, d: d.toString('base64url'), x: q.getPublicKey().subarray(1, n + 1).toString('base64url'), y: q.getPublicKey().subarray(n + 1).toString('base64url') }, format: 'jwk' })
+  if (!c.verify(hash, Buffer.from('sample'), { key: c.createPublicKey(priv), dsaEncoding: 'ieee-p1363' }, ours)) throw new Error('OpenSSL refuses the vector')
+  const bigS = inv(num(k) % N, N) * mod((num(Buffer.alloc(n, 255)) % N) + r * num(d), N) % N
+  const bigSig = Buffer.concat([be(r, n), be(bigS, n)])
+  const theirs = c.sign(hash, Buffer.from('sample'), { key: priv, dsaEncoding: 'ieee-p1363' })
   t += `
-test "P-384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
+test "${name} ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let public = bytes("${hx(q.getPublicKey())}")
     let digest = bytes("${hx(digest)}")
-    assert hex(p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 5, 17).view_of())) == "${hx(ours)}"
-    assert p384_verify(public.view_of(), digest.view_of(), bytes("${hx(ours)}").view_of())
+    assert hex(${name}_sign(message(${n}, 7, 1).view_of(), digest.view_of(), message(${n}, ${kp}, ${koff}).view_of())) == "${hx(ours)}"
+    assert ${name}_verify(public.view_of(), digest.view_of(), bytes("${hx(ours)}").view_of())
     let theirs = bytes("${hx(theirs)}")
-    assert p384_verify(public.view_of(), digest.view_of(), theirs.view_of())
-    for at in [0u64, 47, 48, 95] {
+    assert ${name}_verify(public.view_of(), digest.view_of(), theirs.view_of())
+    for at in [0u64, ${n - 1}, ${n}, ${2 * n - 1}] {
         let bad = theirs.clone()
         bad[at] = bad[at] ^ 1u8
-        assert !p384_verify(public.view_of(), digest.view_of(), bad.view_of())
+        assert !${name}_verify(public.view_of(), digest.view_of(), bad.view_of())
     }
-    assert !p384_verify(public.view_of(), message(48, 1, 1).view_of(), theirs.view_of())
-    assert !p384_verify(public.view_of(), digest.view_of(), message(96, 0, 0).view_of())
-    assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 0, 0).view_of()) is .None
-    let order = bytes("${hx(be(N384, 48))}")
-    assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
-    assert p384_sign(message(48, 7, 1).view_of(), message(47, 1, 1).view_of(), message(48, 5, 17).view_of()) is .None
+    assert !${name}_verify(public.view_of(), message(${n}, 1, 1).view_of(), theirs.view_of())
+    assert !${name}_verify(public.view_of(), digest.view_of(), message(${2 * n}, 0, 0).view_of())
+    assert ${name}_sign(message(${n}, 7, 1).view_of(), digest.view_of(), message(${n}, 0, 0).view_of()) is .None
+    let order = bytes("${hx(be(N, n))}")
+    assert ${name}_sign(message(${n}, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
+    assert ${name}_sign(message(${n}, 7, 1).view_of(), message(${n - 1}, 1, 1).view_of(), message(${n}, ${kp}, ${koff}).view_of()) is .None
     // r, then s, set to zero and to the order.
-    for from in [0u64, 48] {
+    for from in [0u64, ${n}] {
         for fill in [false, true] {
             let bad = theirs.clone()
-            for i in 0..48u64 { bad[from + i] = if fill { order[i] } else { 0u8 } }
-            assert !p384_verify(public.view_of(), digest.view_of(), bad.view_of())
+            for i in 0..${n}u64 { bad[from + i] = if fill { order[i] } else { 0u8 } }
+            assert !${name}_verify(public.view_of(), digest.view_of(), bad.view_of())
         }
     }
-    assert !p384_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..95])
-    assert !p384_verify(public.view_of(), digest.view_of()[0..47], theirs.view_of())
-    assert p384_on_curve(public.view_of())
-    assert !p384_on_curve(public.view_of()[0..96])
+    assert !${name}_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..${2 * n - 1}])
+    assert !${name}_verify(public.view_of(), digest.view_of()[0..${n - 1}], theirs.view_of())
+    assert ${name}_on_curve(public.view_of())
+    assert !${name}_on_curve(public.view_of()[0..${2 * n}])
     let off = public.clone()
-    off[96] = off[96] ^ 1u8
-    assert !p384_on_curve(off.view_of())
+    off[${2 * n}] = off[${2 * n}] ^ 1u8
+    assert !${name}_on_curve(off.view_of())
     // Another point format, a coordinate past the field, and private scalars out of range.
     let compressed = public.clone()
     compressed[0] = 2u8
-    assert !p384_on_curve(compressed.view_of())
+    assert !${name}_on_curve(compressed.view_of())
     let past = public.clone()
-    for i in 1..49u64 { past[i] = 255u8 }
-    assert !p384_on_curve(past.view_of())
-    assert !p384_verify(off.view_of(), digest.view_of(), theirs.view_of())
-    assert !p384_verify(public.view_of()[0..96], digest.view_of(), theirs.view_of())
-    for bad in [message(48, 0, 0), order.clone(), message(47, 1, 1)] {
-        assert p384_sign(bad.view_of(), digest.view_of(), message(48, 5, 17).view_of()) is .None
-        assert p384_shared(bad.view_of(), public.view_of()) is .None
+    for i in 1..${n + 1}u64 { past[i] = 255u8 }
+    assert !${name}_on_curve(past.view_of())
+    assert !${name}_verify(off.view_of(), digest.view_of(), theirs.view_of())
+    assert !${name}_verify(public.view_of()[0..${2 * n}], digest.view_of(), theirs.view_of())
+    for bad in [message(${n}, 0, 0), order.clone(), message(${n - 1}, 1, 1)] {
+        assert ${name}_sign(bad.view_of(), digest.view_of(), message(${n}, ${kp}, ${koff}).view_of()) is .None
+        assert ${name}_shared(bad.view_of(), public.view_of()) is .None
     }
     // A digest past the order is reduced, not refused.
-    let big = bytes("${'ff'.repeat(48)}")
-    assert hex(p384_sign(message(48, 7, 1).view_of(), big.view_of(), message(48, 5, 17).view_of())) == "${hx(bigSig)}"
+    let big = bytes("${'ff'.repeat(n)}")
+    assert hex(${name}_sign(message(${n}, 7, 1).view_of(), big.view_of(), message(${n}, ${kp}, ${koff}).view_of())) == "${hx(bigSig)}"
 }
 `
 }
