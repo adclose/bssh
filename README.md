@@ -29,6 +29,7 @@ is. What exists:
 | `sshsftp` (`sftp/`) | SFTP version 3 server over a storage interface you supply. Does no I/O | Nothing: `caps: []`, no C |
 | `sshserver` (`server/`) | Login, the session channel and the `sftp` subsystem, joining the two above. Does no I/O | `sshtransport`, `sshsftp` |
 | `sshdisk` (`disk/`) | SFTP storage over a real directory. Never follows symbolic links | The operating system's files |
+| `sshnet` (`net/`) | Runs one server connection over a socket, with login and idle time limits | `sshserver`; the network and a clock |
 
 **Post-quantum by default.** Algorithms a quantum computer could break are refused unless you turn
 them on: see [Classical algorithms](#classical-algorithms).
