@@ -308,7 +308,7 @@ priv fn bcrypt_hash(sha2pass: [u8], sha2salt: [u8], mut out: [u8; 32]) requires 
 /// who ignores the failure does not get a known key.
 priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) needs { Ossl } fails { KeyErr } {
     if rounds == 0u32 || pass.len == 0 || salt.len == 0 || salt.len > 1 << 20 || key.len == 0 || key.len > 1024 {
-        ok(Ossl.random(mut key))?
+        ok(ossl_random(mut key))?
         fail KeyErr.CryptoError
     }
     let size = key.len
