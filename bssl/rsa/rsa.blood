@@ -1,21 +1,42 @@
 // RSA PKCS#1 v1.5 signatures with SHA-256 and SHA-512, over the private and public exponents, written
-// for bssl. The private operation is a constant-time Montgomery ladder; there is no blinding yet and
-// no key generation. Nothing here is FIPS validated.
+// for bssl. The private operation is a constant-time Montgomery ladder, blinded with a factor the caller
+// provides (this package has no randomness), and its result is checked with the public exponent before
+// it is released. Verification reconstructs the whole padded block and compares it, and rejects any
+// signature not exactly the width of, and below, the modulus. Key generation is not here.
 //
 // Licensed under the Apache License 2.0, as the rest of bssl (../LICENSE).
 
 namespace brsa
 
-/// An RSA key. `n` is the modulus and `e` the public exponent; `d` is the private exponent. All are
-/// big-endian, `n` most significant byte set.
+/// An RSA key. `n` is the modulus and `e` the public exponent, both big-endian; `d` is the private
+/// exponent, absent for a public-only key. `n` is 2048 to 4096 bits (256 to 512 bytes), odd, most
+/// significant byte set; `e` is odd, at least 3, at most 8 bytes.
 pub struct Key {
     n: Vec<u8>,
     e: Vec<u8>,
-    d: Vec<u8>,
+    d: Option<Vec<u8>>,
 }
 
-pub fn Key.new(n: [u8], e: [u8], d: [u8]) -> Key {
-    Key { n: copy_bytes(n), e: copy_bytes(e), d: copy_bytes(d) }
+/// A key that can sign. Returns nothing unless the components pass the checks above and `d` is no
+/// longer than `n`.
+pub fn Key.new(n: [u8], e: [u8], d: [u8]) -> Option<Key> {
+    if !valid(n, e) || d.len > n.len { return .None }
+    .Some(Key { n: copy_bytes(n), e: copy_bytes(e), d: .Some(copy_bytes(d)) })
+}
+
+/// A public-only key, for verification.
+pub fn Key.new_public(n: [u8], e: [u8]) -> Option<Key> {
+    if !valid(n, e) { return .None }
+    .Some(Key { n: copy_bytes(n), e: copy_bytes(e), d: .None })
+}
+
+priv fn valid(n: [u8], e: [u8]) -> bool {
+    // n: 2048-4096 bits, most significant byte set, odd.
+    if n.len < 256 || n.len > 512 || n[0] == 0u8 || (n[n.len - 1] & 1) == 0 { return false }
+    // e: odd, at least 3, at most 8 bytes, no leading zero.
+    if e.len < 1 || e.len > 8 || e[0] == 0u8 || (e[e.len - 1] & 1) == 0 { return false }
+    if e.len == 1 && e[0] < 3 { return false }
+    true
 }
 
 priv fn copy_bytes(data: [u8]) -> Vec<u8> {
@@ -40,30 +61,41 @@ priv fn em_pad(k: u64, di: [u8; 19], hash: [u8]) -> Option<Vec<u8>> {
     .Some(v)
 }
 
-priv fn sign(k: Key, di: [u8; 19], hash: [u8]) -> Option<Vec<u8>> {
+/// s = m^d mod n, blinded: the caller supplies a factor `r` and its inverse `r_inv` (with
+/// r * r_inv == 1 mod n); the result is verified with `e` before it is returned.
+priv fn sign(k: Key, di: [u8; 19], hash: [u8], r: [u8], r_inv: [u8]) -> Option<Vec<u8>> {
+    let .Some(d) = k.d else { return .None }
     let .Some(em) = em_pad(k.n.len(), di, hash) else { return .None }
     defer std.mem.volatile_zero(mut em)
-    pow_bytes(k.n.view_of(), em.view_of(), k.d.view_of())
+    // r and r_inv must really invert each other mod n.
+    let .Some(prod) = mod_mul(k.n.view_of(), r, r_inv) else { return .None }
+    if !is_one(prod.view_of()) { return .None }
+    let .Some(re) = mod_pow(k.n.view_of(), r, k.e.view_of(), false) else { return .None }
+    let .Some(blinded) = mod_mul(k.n.view_of(), em.view_of(), re.view_of()) else { return .None }
+    defer std.mem.volatile_zero(mut blinded)
+    let .Some(blinded_d) = mod_pow(k.n.view_of(), blinded.view_of(), d.view_of(), true) else { return .None }
+    defer std.mem.volatile_zero(mut blinded_d)
+    let .Some(s) = mod_mul(k.n.view_of(), blinded_d.view_of(), r_inv) else { return .None }
+    // Fault check: the unblinded result must verify with the public exponent.
+    let .Some(back) = mod_pow(k.n.view_of(), s.view_of(), k.e.view_of(), false) else { return .None }
+    if !ct_equal(back.view_of(), em.view_of()) { return .None }
+    .Some(s)
 }
 
-pub fn sign_sha256(k: Key, msg: [u8]) -> Option<Vec<u8>> {
+pub fn sign_sha256(k: Key, msg: [u8], r: [u8], r_inv: [u8]) -> Option<Vec<u8>> {
     let hash = bsha2.sha256(msg)
     defer std.mem.volatile_zero(mut hash)
-    sign(k, DI_SHA256, hash.view_of())
+    sign(k, DI_SHA256, hash.view_of(), r, r_inv)
 }
 
-pub fn sign_sha512(k: Key, msg: [u8]) -> Option<Vec<u8>> {
+pub fn sign_sha512(k: Key, msg: [u8], r: [u8], r_inv: [u8]) -> Option<Vec<u8>> {
     let hash = bsha2.sha512(msg)
     defer std.mem.volatile_zero(mut hash)
-    sign(k, DI_SHA512, hash.view_of())
+    sign(k, DI_SHA512, hash.view_of(), r, r_inv)
 }
 
-priv fn verify(k: Key, di: [u8; 19], hash: [u8], sig: [u8]) -> bool {
-    let .Some(expected) = em_pad(k.n.len(), di, hash) else { return false }
-    let .Some(m) = pow_bytes(k.n.view_of(), sig, k.e.view_of()) else { return false }
-    ct_equal(m.view_of(), expected.view_of())
-}
-
+/// Whether `sig` is a valid signature over `msg`. `sig` must be exactly the width of, and below, the
+/// modulus; the whole padded block is rebuilt and compared.
 pub fn verify_sha256(k: Key, msg: [u8], sig: [u8]) -> bool {
     let hash = bsha2.sha256(msg)
     defer std.mem.volatile_zero(mut hash)
@@ -74,6 +106,20 @@ pub fn verify_sha512(k: Key, msg: [u8], sig: [u8]) -> bool {
     let hash = bsha2.sha512(msg)
     defer std.mem.volatile_zero(mut hash)
     verify(k, DI_SHA512, hash.view_of(), sig)
+}
+
+priv fn verify(k: Key, di: [u8; 19], hash: [u8], sig: [u8]) -> bool {
+    if sig.len != k.n.len() { return false }
+    let .Some(expected) = em_pad(k.n.len(), di, hash) else { return false }
+    let .Some(m) = mod_pow(k.n.view_of(), sig, k.e.view_of(), false) else { return false }
+    ct_equal(m.view_of(), expected.view_of())
+}
+
+/// Whether `bytes` is the value 1 (all zero but the least significant byte).
+priv fn is_one(bytes: [u8]) -> bool {
+    if bytes.len == 0 { return false }
+    for i in 0..bytes.len - 1 { if bytes[i] != 0u8 { return false } }
+    bytes[bytes.len - 1] == 1u8
 }
 
 priv fn ct_equal(a: [u8], b: [u8]) -> bool {

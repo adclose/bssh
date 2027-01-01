@@ -1,8 +1,9 @@
 // Modular arithmetic for RSA, in Montgomery form, written for bssl. Numbers are 32-bit limbs in a
 // fixed 128-limb array (512 bytes, so a modulus of up to 4096 bits); each Modulus holds its own limb
 // count. The multiplication is the schoolbook Montgomery reduction of field.blood, generalised to any
-// modulus. The exponentiation is a Montgomery ladder, so it runs a fixed number of steps whatever the
-// exponent, and its arithmetic has no branch or index that depends on a secret.
+// modulus. The secret exponentiation is a Montgomery ladder, so it runs a fixed number of steps
+// whatever the exponent; the public one is a plain square-and-multiply. Neither has a branch or index
+// that depends on a secret (the public exponent is not secret).
 //
 // This is NOT a validated module, its timing has not been measured, and it has not been reviewed. A
 // compiler may still introduce a branch the source does not have.
@@ -113,9 +114,8 @@ priv fn mul(m: Modulus, a: [u64; 128], b: [u64; 128]) -> [u64; 128] requires m.l
 priv fn into(m: Modulus, a: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS { mul(m, a, m.r2) }
 priv fn out_of(m: Modulus, a: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS { mul(m, a, plain_one()) }
 
-/// base^exp mod n, base in Montgomery form, result in Montgomery form. A Montgomery ladder: every bit
-/// does the same operations, so the exponent's value is not visible in the control flow.
-priv fn power(m: Modulus, base: [u64; 128], exp: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS {
+/// base^exp mod n for a secret exponent: a Montgomery ladder, every bit doing the same operations.
+priv fn pow_secret(m: Modulus, base: [u64; 128], exp: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS {
     let r0 = m.one
     let r1 = base
     for j in 0..32 * m.len {
@@ -130,16 +130,16 @@ priv fn power(m: Modulus, base: [u64; 128], exp: [u64; 128]) -> [u64; 128] requi
     r0
 }
 
-/// a^-1 mod n for a in Montgomery form (Fermat); the exponent n - 2 is public.
-priv fn invert(m: Modulus, a: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS {
-    let e = zero()
-    let borrow = 2u64
-    for i in 0..m.len {
-        let x = m.n[i].wrapping_sub(borrow)
-        e[i] = x & LOW
-        borrow = x >> 63
+/// base^exp mod n for a public exponent: square-and-multiply over the exponent's own bits.
+priv fn sqmul(m: Modulus, base: [u64; 128], exp: [u64; 128], exp_bytes: u64) -> [u64; 128]
+    requires m.len >= 1 && m.len <= MAX_LIMBS && exp_bytes <= 512 {
+    let r = m.one
+    for j in 0..8 * exp_bytes {
+        let i = 8 * exp_bytes - 1 - j
+        r = mul(m, r, r)
+        if (exp[i / 32] >> (i % 32)) & 1 == 1 { r = mul(m, r, base) }
     }
-    power(m, a, e)
+    r
 }
 
 priv fn is_zero(a: [u64; 128]) -> u64 {
@@ -203,17 +203,41 @@ priv fn Modulus.new(n_bytes: [u8]) -> Option<Modulus> {
     .Some(Modulus { n: n, len: len, n0: n0, r2: r2, one: one })
 }
 
-/// base^exp mod n as bytes, for a big-endian `base` below n and a big-endian exponent `exp`. The result
-/// is exactly as wide as the modulus.
-priv fn pow_bytes(n_bytes: [u8], base: [u8], exp: [u8]) -> Option<Vec<u8>> {
+/// a b mod n as bytes, exactly as wide as the modulus. `a` and `b` must be no longer than n and below it.
+priv fn mod_mul(n_bytes: [u8], a: [u8], b: [u8]) -> Option<Vec<u8>> {
     let .Some(m) = Modulus.new(n_bytes) else { return .None }
     let k = n_bytes.len
-    if base.len > k { return .None }
-    let bm = into(m, from_be(base))
+    if a.len > k || b.len > k { return .None }
+    let ab = from_be(a)
+    if below(ab, m.n) == 0 { return .None }
+    let bb = from_be(b)
+    if below(bb, m.n) == 0 { return .None }
+    let am = into(m, ab)
+    defer std.mem.volatile_zero_slice(mut am[0..MAX_LIMBS])
+    let bm = into(m, bb)
+    defer std.mem.volatile_zero_slice(mut bm[0..MAX_LIMBS])
+    let out = out_of(m, mul(m, am, bm))
+    defer std.mem.volatile_zero_slice(mut out[0..MAX_LIMBS])
+    let bytes: Vec<u8> = []
+    push_be(mut bytes, out, k)
+    .Some(bytes)
+}
+
+/// base^exp mod n as bytes, exactly as wide as the modulus. `base` must be no longer than n and below
+/// it; `exp` at most 512 bytes. `secret` selects the constant-time ladder (for `d`), otherwise the
+/// square-and-multiply (for the public exponent).
+priv fn mod_pow(n_bytes: [u8], base: [u8], exp: [u8], secret: bool) -> Option<Vec<u8>> {
+    let .Some(m) = Modulus.new(n_bytes) else { return .None }
+    let k = n_bytes.len
+    if base.len > k || exp.len > 512 { return .None }
+    let base_big = from_be(base)
+    if below(base_big, m.n) == 0 { return .None }
+    let bm = into(m, base_big)
     defer std.mem.volatile_zero_slice(mut bm[0..MAX_LIMBS])
     let em = from_be(exp)
     defer std.mem.volatile_zero_slice(mut em[0..MAX_LIMBS])
-    let out = out_of(m, power(m, bm, em))
+    let result = if secret { pow_secret(m, bm, em) } else { sqmul(m, bm, em, exp.len) }
+    let out = out_of(m, result)
     defer std.mem.volatile_zero_slice(mut out[0..MAX_LIMBS])
     let bytes: Vec<u8> = []
     push_be(mut bytes, out, k)
