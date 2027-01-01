@@ -3,7 +3,8 @@
 // Every path is walked one component at a time from the root's descriptor and no symbolic link is
 // ever followed, so nothing outside the root can be reached, even if the tree changes underneath.
 // This is stricter than OpenSSH in a chroot: links can be listed and removed, but not followed or
-// made.
+// made. Clients cannot set the setuid, setgid or sticky bits. There is no size or space limit: use
+// the filesystem's quotas.
 
 namespace sshdisk
 
@@ -178,7 +179,7 @@ priv fn Disk.open(mut d: Disk, path: [u8], flags: u32, mode: u32) -> u64 needs {
     // program appending to the same file at that moment could be overwritten.
     if flags & sshsftp.FXF_CREAT != 0u32 { how = how | std.os.O_CREAT }
     if flags & sshsftp.FXF_EXCL != 0u32 { how = how | std.os.O_EXCL }
-    let fd = open_leaf(d, path, how, mode & 0o7777u32)?
+    let fd = open_leaf(d, path, how, mode & 0o777u32)?
     let raw = std.os.into_raw(move fd)
     let st = try { stat_raw(raw)? } catch { e => { shut(raw)?; fail e } }
     if kind(st) != sshsftp.S_IFREG {
@@ -230,6 +231,7 @@ priv fn Disk.write(d: Disk, id: u64, offset: u64, data: [u8]) needs { std.os.Lib
     let done = 0u64
     while done < data.len {
         let at = if append { std.num.max(std.sys.stat_size(stat_raw(raw)?), 0i64).to_u64() } else { offset + done }
+        if at > OFFSET_MAX || data.len - done > OFFSET_MAX - at { fail sshsftp.StorageErr.BadMessage }
         let fd = std.os.from_raw(raw)
         let n: Result<u64, std.os.Errno> = try fd.pwrite_non_append(data[done..data.len], at)
         let _ = std.os.into_raw(move fd)
@@ -255,7 +257,7 @@ priv fn set(raw: i32, a: sshsftp.Attrs) needs { std.os.Libc } fails { sshsftp.St
     }
     if a.flags & sshsftp.ATTR_SIZE != 0u32 { truncate(raw, a.size)? }
     if a.flags & sshsftp.ATTR_PERMISSIONS != 0u32 {
-        try { std.os.fchmod(raw, a.perm & 0o7777u32)? } catch { e => fail status(e) }
+        try { std.os.fchmod(raw, a.perm & 0o777u32)? } catch { e => fail status(e) }
     }
     if a.flags & sshsftp.ATTR_ACMODTIME != 0u32 {
         let times = std.os.FileTimes {
@@ -350,7 +352,7 @@ priv fn Disk.unlink(d: Disk, path: [u8], flags: i32) needs { std.os.Libc } fails
 
 priv fn Disk.mkdir(d: Disk, path: [u8], mode: u32) needs { std.os.Libc } fails { sshsftp.StorageErr } {
     let (dir, leaf) = parent(d, path)?
-    let r: Result<(), std.os.Errno> = try dir.mkdir_at_bytes(leaf.view_of(), mode & 0o7777u32)
+    let r: Result<(), std.os.Errno> = try dir.mkdir_at_bytes(leaf.view_of(), mode & 0o777u32)
     dir.close_quiet()
     try { r? } catch { e => fail status(e) }
 }

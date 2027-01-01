@@ -138,6 +138,16 @@ test "links, a shared identity, and offsets past what the system takes" {
             assert (try sshsftp.Storage.fsetstat(a, sshsftp.Attrs { flags: sshsftp.ATTR_SIZE, size: huge })).is_err()
             sshsftp.Storage.fsetstat(a, sshsftp.Attrs { flags: sshsftp.ATTR_SIZE, size: 2 })?
             assert sshsftp.Storage.fstat(b)?.size == 2
+            // No setuid, setgid or sticky bit gets through.
+            sshsftp.Storage.setstat(bytes("/one").view_of(), sshsftp.Attrs { flags: sshsftp.ATTR_PERMISSIONS, perm: 0o7755u32 }, true)?
+            assert sshsftp.Storage.stat(bytes("/one").view_of(), true)?.perm & 0o7777u32 == 0o755u32
+            let s = sshsftp.Storage.open(bytes("/suid").view_of(), sshsftp.FXF_WRITE | sshsftp.FXF_CREAT, 0o4700u32)?
+            assert sshsftp.Storage.fstat(s)?.perm & 0o7000u32 == 0u32
+            sshsftp.Storage.fsetstat(s, sshsftp.Attrs { flags: sshsftp.ATTR_PERMISSIONS, perm: 0o6700u32 })?
+            assert sshsftp.Storage.fstat(s)?.perm & 0o7000u32 == 0u32
+            sshsftp.Storage.close(s)?
+            sshsftp.Storage.mkdir(bytes("/sgid").view_of(), 0o2700u32)?
+            assert sshsftp.Storage.stat(bytes("/sgid").view_of(), true)?.perm & 0o7000u32 == 0u32
             sshsftp.Storage.abort(a)
             sshsftp.Storage.abort(b)
             assert (try sshsftp.Storage.read(a, 0, 1)).is_err()
