@@ -71,8 +71,7 @@
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 // Blowfish indexes its tables with secret bytes, here as in the original: it is how the cipher works,
-// and reading the whole table each time would make the derivation unusably slow. SHA-512 is
-// libcrypto's, so that it runs in the FIPS module when one is enforced.
+// and reading the whole table each time would make the derivation unusably slow. SHA-512 is bssl's.
 
 namespace sshkey
 

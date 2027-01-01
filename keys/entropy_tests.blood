@@ -23,3 +23,37 @@ test "random output never repeats" {
         assert a != b
     }
 }
+
+test "a long request is filled in every chunk, and so is padding" {
+    provide { Entropy } {
+        let long: Vec<u8> = Vec.filled(1030, 0u8)
+        assert random_bytes(mut long)
+        let padding: Vec<u8> = Vec.filled(1030, 0u8)
+        assert padding_bytes(mut padding)
+        for out in [long.view_of(), padding.view_of()] {
+            let at = 0u64
+            while at < out.len {
+                let any = 0u8
+                for i in at..std.num.min(at + 256, out.len) { any = any | out[i] }
+                assert any != 0u8
+                at = at + 256
+            }
+        }
+    }
+}
+
+test "P-256 agreement refuses a public key that is not the private key's" {
+    provide { Entropy } {
+        let a: Vec<u8> = Vec.filled(32, 0u8)
+        let ap: Vec<u8> = Vec.filled(65, 0u8)
+        let b: Vec<u8> = Vec.filled(32, 0u8)
+        let bp: Vec<u8> = Vec.filled(65, 0u8)
+        assert crypto_p256_generate(mut a, mut ap) == 1i32
+        assert crypto_p256_generate(mut b, mut bp) == 1i32
+        let out: Vec<u8> = Vec.filled(32, 0u8)
+        assert crypto_p256_shared(a.view_of(), ap.view_of(), bp.view_of(), mut out) == 1i32
+        assert crypto_p256_shared(a.view_of(), bp.view_of(), bp.view_of(), mut out) == -1i32
+        let zero = Vec.filled(32, 0u8)
+        assert crypto_p256_shared(zero.view_of(), ap.view_of(), bp.view_of(), mut out) == -1i32
+    }
+}
