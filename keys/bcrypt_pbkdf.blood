@@ -329,6 +329,7 @@ priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) fails {
         bcrypt_hash(sha2pass.view_of(), sha2salt.view_of(), mut tmp)
         for j in 0..32u64 { block[j] = tmp[j] }
         for _ in 1..rounds.to_u64() {
+            std.mem.volatile_zero(mut sha2salt)
             sha2salt = bsha2.sha512(tmp[0..32])
             bcrypt_hash(sha2pass.view_of(), sha2salt.view_of(), mut tmp)
             for j in 0..32u64 { block[j] = block[j] ^ tmp[j] }

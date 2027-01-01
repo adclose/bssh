@@ -138,3 +138,17 @@ test "splitting the input anywhere gives the same digest" {
         assert hex(b.finish()) == whole512
     }
 }
+
+test "splitting the input works for SHA-224 and SHA-384 too" {
+    let data = message(300)
+    for cut in 0..=300u64 {
+        let a = Sha256.new_224()
+        a.update(data.view_of()[0..cut])
+        a.update(data.view_of()[cut..300])
+        assert hex(a.finish()) == "567899873f388f26117f20e426c443b5f4594ae6f967ae21ad04001a"
+        let b = Sha512.new_384()
+        b.update(data.view_of()[0..cut])
+        b.update(data.view_of()[cut..300])
+        assert hex(b.finish()) == "060eb8e1c01cc6c6c8c03fcb7898155f2b836fb97c9d331a7a296a1a209aac9d261b2b268c4ba3c7299a3dd12b5bf81f"
+    }
+}
