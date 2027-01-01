@@ -3,8 +3,11 @@
 Two unofficial translations into [Blood](https://github.com/anomalyco/blood):
 
 - **bssh**, parts of OpenSSH: the rest of this file.
-- **bssl**, OpenSSL: just begun, with SHA-2, SHA-3, SHAKE, HMAC, HKDF, PBKDF2, ML-KEM-768, ML-DSA and AES-256 (CTR, GCM) and
-the curves X25519, Ed25519, P-256 and P-384. See [PORT-OPENSSL.md](PORT-OPENSSL.md).
+- **bssl**, OpenSSL: the parts bssh needs (SHA-2, SHA-3, SHAKE, ML-KEM-768, ML-DSA, AES-256, X25519,
+  Ed25519, P-256, P-384), plus HMAC, HKDF and PBKDF2. See [PORT-OPENSSL.md](PORT-OPENSSL.md).
+
+**bssh no longer uses OpenSSL.** Its cryptography is bssl: new code that **is not FIPS validated, has
+not been reviewed, and has not been measured for timing leaks**. Releases up to `v0.9.0` use OpenSSL.
 
 The repository was called `bssh`; old links still resolve.
 
@@ -21,7 +24,7 @@ is. What exists:
 | Package | Contents | Needs |
 | --- | --- | --- |
 | `bssh` (`wire/`) | Wire buffer (`sshbuf`) and error codes | Nothing: `caps: []`, no C |
-| `sshkey` (`keys/`) | Post-quantum keys, certificates, key files, `authorized_keys` | OpenSSL 3.5+ (`libcrypto`), called from Blood |
+| `sshkey` (`keys/`) | Post-quantum keys, certificates, key files, `authorized_keys` | bssl; the operating system, for randomness |
 | `sshtransport` (`transport/`) | Version exchange, packets, key exchange, rekeying. Does no I/O | `sshkey` |
 | `sshsftp` (`sftp/`) | SFTP version 3 server over a storage interface you supply. Does no I/O | Nothing: `caps: []`, no C |
 | `sshserver` (`server/`) | Login, the session channel and the `sftp` subsystem, joining the two above. Does no I/O | `sshtransport`, `sshsftp` |
@@ -38,35 +41,36 @@ at the top of each translated file.
 
 ```sh
 # the buffer only
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path wire --name bssh
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path wire --name bssh
 # keys (brings bssh with it)
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path keys --name sshkey --allow-ffi
 # transport: add sshkey first, as above, which approves the foreign calls it brings in
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path transport --name sshtransport --allow-ffi
 # SFTP server: no foreign calls (brings bssh with it)
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path sftp --name sshsftp
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path sftp --name sshsftp
 # the whole server: add in this order, which approves the foreign calls at each level
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path keys --name sshkey --allow-ffi
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path transport --name sshtransport --allow-ffi
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path server --name sshserver --allow-ffi
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path sftp --name sshsftp
-# SHA-2 from the OpenSSL translation (not for security use)
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path bssl/sha2 --name bsha2
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path server --name sshserver --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path sftp --name sshsftp
+# one piece of bssl on its own, here SHA-2
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.10.0 --path bssl/sha2 --name bsha2
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.
 
-`sshkey` links the system's `libcrypto`, 3.5 or later: on macOS from Homebrew
-(`brew install openssl`), on Linux from the development package (`libssl-dev`). No OpenSSL headers
-are needed to build. There is no C code: `keys/ffi.blood` declares the functions called, and
-`sh keys/check-abi.sh` checks those declarations against real headers. (`v0.9.0` and earlier compile
-a C shim.)
+Nothing needs to be installed and no library is linked beyond the C library. There is no C code:
+`keys/ffi.blood` declares the eight system functions used for randomness, and `sh keys/check-abi.sh`
+checks those declarations against the real headers. `--allow-ffi` approves them.
+
+Moving from `v0.9.0`: the `sshkey.Ossl` service is now `sshkey.Entropy`.
 
 ## Work on it
 
 ```sh
 blood test && blood check && blood lint
-sh keys/check-abi.sh            # pass the include directory if not /opt/homebrew/include
+sh keys/check-abi.sh
+sh ci/compare/run.sh            # compares bssl with this machine's OpenSSL (3.5+) and Node
 ```
 
 ## Classical algorithms
@@ -83,32 +87,24 @@ let k = sshkey.Key.from_line_with(line, allowed)?
   first. ECDSA, RSA and classical certificates are not supported yet.
 - Peers must still have strict key exchange, so OpenSSH 9.6 or later, or an older one with that fix.
 - Traffic exchanged with X25519 alone can be recorded now and read once a quantum computer exists.
-- With a FIPS provider enforced, `curve25519-sha256` fails even when allowed: X25519 on its own is not
-  approved. A peer that offers only that cannot connect.
 - Checked on 2026-12-31 (Linux arm64) with `sftp` from OpenSSH 9.6p1 and from the source commit above:
   3 MB each way, rekeying, and refusal of each classical algorithm when this is off.
 
 ## Automated checks
 
-Every pull request is built and tested on Linux (x86-64, arm64) and macOS, and again with a FIPS
-provider enforced (`ci/fips-test.sh`; a self-built provider, not a validated configuration). CodeQL
-scans the checking tools and workflows; it does not read Blood. [OpenCode](https://opencode.ai) posts a code review and a security review, using DeepSeek V4.1 Flash 1214 (TEE) through OpenRouter. Those two need the `OPENROUTER_API_KEY`
-repository secret, do not run for forks, can only read files, and only comment: they do
-not replace review by a person.
+Every pull request is built and tested on Linux (x86-64, arm64) and macOS, and its cryptography is
+compared with the OpenSSL of a Debian machine (`ci/compare/run.sh`). CodeQL scans the checking tools
+and workflows; it does not read Blood. [OpenCode](https://opencode.ai) posts a code review and a
+security review, using DeepSeek V4.1 Flash 1214 (TEE) through OpenRouter. Those two need the
+`OPENROUTER_API_KEY` repository secret, do not run for forks, can only read files, and only comment:
+they do not replace review by a person.
 
 All of these checks must pass before a merge into `main`; only an administrator can override them.
 A passing review check means the review ran, not that it found nothing.
 The reviews are skipped for forks and drafts, which GitHub counts as passing, so `AI reviews apply`
 fails for them: a pull request from a fork needs review by hand and an administrator's override. A
 fork can edit that check, so look for changes under `.github/` before merging one.
-Documentation-only changes get no security review. The tests allowed to fail under FIPS are read
-from the base branch; the script that reads them and the tests are the pull request's own, so
-changes to them need reading.
-
-`FIPS verification` also runs daily. It checks that certificate #5586 is still Active on NIST's site
-and that its security policy names the version built here, then builds that version as the policy
-says on Debian 12 x86-64, a tested operating environment, and runs the tests there. This is **not** a
-FIPS validation of this library, and hosted runners are not the tested hardware.
+Documentation-only changes get no security review.
 
 ## Transport
 
@@ -130,8 +126,10 @@ let next = t.next_message()
   `start_rekey`. There is no time limit: with no I/O there is no clock, so call `start_rekey` yourself.
 - While keys are being replaced, `send` holds up to 1024 messages back.
 - It does not limit how long a handshake may take or how many connections exist. The caller must.
-- Packet padding comes straight from OpenSSL's generator; the physical sources are sampled for the
-  key exchange values, not again for every packet.
+- Packet padding is the system generator's output mixed with the clock; the physical sources are
+  sampled for the key exchange values, not again for every packet.
+- Encryption is slow: AES-256-GCM in Blood managed about 160 MB/s on one core of an Apple Silicon
+  Mac, where OpenSSL does about 10 GB/s with the processor's AES instructions.
 
 Checked against OpenSSH 10.7p1 on 2026-12-29 (macOS arm64), with each key exchange and each host key
 type: `ssh` against this server, and this client against `sshd -i`, through key exchange and the
@@ -210,30 +208,30 @@ A signature is accepted only if both the ML-DSA and the classical half verify.
 
 ### Randomness
 
-Randomness comes from OpenSSL's generator, seeded by the operating system. Before each operation
-that draws from it, `keys/entropy.blood` samples a randomly chosen set of at least four physical sources
-(memory and scheduler timing, clocks, resource use, load, free memory on Linux, free disk, allocator layout)
-and mixes the hash in, credited with zero entropy. It adds to the system's entropy and never
-replaces it, because those readings alone can be guessed.
+Random bytes are the operating system's (`getentropy`), XORed with SHAKE256 of a sample of the
+machine. Before each key, nonce or salt, `keys/entropy.blood` samples a randomly chosen set of at
+least four physical sources (memory and scheduler timing, clocks, resource use, load, free memory on
+Linux, free disk, process id). The sample adds to the system's entropy and never replaces it, because
+those readings alone can be guessed.
 
 ### Secrets in memory
 
 Nothing is wiped automatically: use `defer key.wipe()`, and `zeroize` the key file bytes you read or
 get back. The library wipes its own temporary copies. This has not been verified by inspecting
-memory, and it cannot cover copies made by the compiler, OpenSSL's own allocations or swap.
+memory, and it cannot cover copies made by the compiler or swap. bssl does not wipe every
+intermediate value.
 
 ### What has been checked
 
 - Against OpenSSH 10.7p1 on 2026-12-28, both directions: signatures, certificates, and plain and
   passphrase-protected key files. Its output is kept as tests.
-- macOS arm64 (OpenSSL 4.1.1) and Linux arm64 in a container (Debian, OpenSSL 3.5.10).
-- Linux again with the FIPS provider (3.5.4, built from source) as the only algorithm provider.
-  That shows the code runs on approved algorithms; it is **not** a validated FIPS configuration.
-  `bcrypt_pbkdf`, used for passphrase files, is not an approved algorithm and runs outside the module.
-- On 2026-12-31, with the FIPS provider 3.5.9 enforced (`fips=yes`): all 88 tests on macOS arm64
-  (OpenSSL 4.1.1) and Linux arm64 (OpenSSL 3.5.10), and OpenSSH interoperability in both directions
-  on macOS. Self-built provider, so again **not** a validated configuration.
-- Not tested: x86-64, Windows.
+- bssl against OpenSSL 3.5.10 and 4.1.1 on 2026-12-31: SHA-3, ML-KEM-768, ML-DSA, AES-256, X25519,
+  Ed25519, P-256 and P-384 give the same results (`ci/compare/`).
+- With bssl doing the cryptography (macOS arm64, 2026-12-31): OpenSSH 10.7p1's `sftp` against this
+  server, 5 MB each way with both user and host key types and both hybrid key exchanges, rekeying
+  from either side, password and keyboard-interactive login, refusals, and this client against
+  `sshd`. The stock macOS `sftp` works with classical algorithms on. 25 of 25 checks passed.
+- Not tested: Windows.
 
 ### Limits
 
@@ -244,7 +242,8 @@ memory, and it cannot cover copies made by the compiler, OpenSSL's own allocatio
 - Passphrase files with more than 1000 KDF rounds are refused. Files are written with
   `aes256-gcm@openssh.com`; `aes256-ctr` (the `ssh-keygen` default) is also read.
 - Unlike OpenSSH, loading a private key also requires it to match its own public key.
-- The calls into `libcrypto` (`ffi.blood`, `ossl.blood`) and the entropy sampler (`entropy.blood`) are new code that nobody else has reviewed.
+- The cryptography (`bssl/`, `keys/crypto.blood`) and the random generator (`keys/entropy.blood`) are
+  new code that nobody else has reviewed.
 
 ## Differences from the C
 
@@ -266,4 +265,4 @@ Values returned by `get*` are yours to wipe.
 - `sshbuf_putf`/`putfv`: use string interpolation and `put`.
 - `sshbuf_read`, `sshbuf_load_file`, `sshbuf_write_file`, `sshbuf_dump`: this package takes no
   capabilities (`caps: []`), so it does no I/O.
-- EC point and `BIGNUM` helpers: these belong with the cryptography, which will call OpenSSL.
+- EC point and `BIGNUM` helpers: these belong with the cryptography (`bssl/`).

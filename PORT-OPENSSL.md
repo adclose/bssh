@@ -4,16 +4,14 @@ The goal is all of OpenSSL in Blood, in stages. Source: OpenSSL 3.5.9, about 549
 without tests and applications (`crypto/` 341,000, `ssl/` 103,000, `providers/` 70,000). This is
 very large. Neither "OpenSSL" nor endorsement by that project is claimed.
 
-## Do not use it for security
+## Read this before relying on it
 
-- **Not FIPS validated, and it does not inherit OpenSSL's validation.** A validation covers one
-  built module. Code rewritten here is outside it. The repository's FIPS checks exercise bssh on
-  OpenSSL's provider and say nothing about this code.
-- **Not constant-time unless shown to be.** The compiler may turn branch-free source into branches,
-  and nobody has measured the binaries.
+- **Not FIPS validated.** A validation covers one built module; code rewritten here is outside it.
+- **Timing not measured.** The source avoids secret-dependent branches and table indexes, but the
+  compiler may turn branch-free source into branches, and nobody has measured the binaries.
 - Not reviewed independently. Written with AI assistance (Claude).
-- **bssh does not use it.** bssh keeps calling the real OpenSSL, and must until a stage here has been
-  reviewed and the change is decided on purpose.
+- **bssh uses it**, from `v0.10.0`, by the owner's decision of 2026-12-31. OpenSSL is used only to
+  compare results in testing.
 
 ## Rules
 
@@ -44,7 +42,4 @@ Each stage is planned in detail when it starts; the order may change.
 
 ## What is not Blood
 
-No code of ours. bssh links OpenSSL's `libcrypto` and calls it from Blood (`keys/ffi.blood`), so the
-FIPS validated module still does the cryptography when it is enforced. Dropping that dependency needs
-stages 2 to 7, and moving an algorithm off `libcrypto` takes it out of the validated module: decide
-that for each one when its stage is done and reviewed.
+No code of ours. bssh calls eight functions of the C library, for randomness (`keys/ffi.blood`).
