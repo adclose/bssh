@@ -7,8 +7,9 @@ cd "$(dirname "$0")/../.."
 python3 -I ci/compare/sha3.py
 python3 -I ci/compare/mlkem.py
 python3 -I ci/compare/mldsa.py
+python3 -I ci/compare/hybrid.py
 node ci/compare/aes.js
 node ci/compare/ec.js
-for p in bssl/sha2 bssl/mac bssl/sha3 bssl/aes bssl/ec bssl/mlkem bssl/mldsa; do
+for p in bssl/sha2 bssl/mac bssl/sha3 bssl/aes bssl/ec bssl/mlkem bssl/mldsa keys; do
     blood test "$p"
 done
