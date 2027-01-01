@@ -169,7 +169,7 @@ a real filesystem, or on Linux.
 ## Server
 
 ```
-provide { sshkey.Ossl, MyAuth, MyStorage } {
+provide { sshkey.Entropy, MyAuth, MyStorage } {
     let c = sshserver.Connection.new(host_keys)?     // one per network connection
     defer c.close()
     send(c.take_output())

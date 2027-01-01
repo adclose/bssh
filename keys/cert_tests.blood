@@ -8,7 +8,7 @@ priv fn refused(k: Key, want: CertType, time: u64, name: str) -> bool {
     r.is_none()
 }
 
-priv fn user_cert(line: str) needs { Ossl } fails { KeyErr, bssh.SshErr, OptionErr } {
+priv fn user_cert(line: str) needs { Entropy } fails { KeyErr, bssh.SshErr, OptionErr } {
     let k = Key.from_line(line)?
     let ca = Key.from_line(CA_PUB)?
     assert k.is_cert()
@@ -40,14 +40,14 @@ priv fn user_cert(line: str) needs { Ossl } fails { KeyErr, bssh.SshErr, OptionE
 }
 
 test "reads OpenSSH user certificates of both types" {
-    provide { Ossl } {
+    provide { Entropy } {
         user_cert(USER87_CERT)?
         user_cert(USER44_CERT)?
     }
 }
 
 test "host certificate matches its wildcard principal only" {
-    provide { Ossl } {
+    provide { Entropy } {
         let k = Key.from_line(HOST_CERT)?
         k.check_host("db.example.com", NOW)?
         let other: Option<()> = try k.check_host("example.org", NOW)
@@ -56,14 +56,14 @@ test "host certificate matches its wildcard principal only" {
 }
 
 test "a certificate signed by a classical key is refused" {
-    provide { Ossl } {
+    provide { Entropy } {
         let r: Option<Key> = try Key.from_line(CLASSIC_SIGNED_CERT)
         assert r.is_none()
     }
 }
 
 test "certificate fingerprints match ssh-keygen" {
-    provide { Ossl } {
+    provide { Entropy } {
         assert Key.from_line(USER87_CERT)?.fingerprint()? == USER87_CERT_FP
         assert Key.from_line(USER44_CERT)?.fingerprint()? == USER44_CERT_FP
     }
@@ -71,7 +71,7 @@ test "certificate fingerprints match ssh-keygen" {
 
 // Post-quantum subject keys, but signed by an Ed25519 authority.
 test "OpenSSH's own certificate test files are refused for their classical signer" {
-    provide { Ossl } {
+    provide { Entropy } {
         for line in [UPSTREAM_P384_CERT, UPSTREAM_ED_CERT] {
             let r: Option<Key> = try Key.from_line(line)
             assert r.is_none()
@@ -80,7 +80,7 @@ test "OpenSSH's own certificate test files are refused for their classical signe
 }
 
 test "a private key keeps its certificate through a key file" {
-    provide { Ossl } {
+    provide { Entropy } {
         let (key, _) = Key.from_private_file(USER44_PRIV)?
         let certified = Key.from_line(USER44_CERT)?
         key.add_cert(certified)?
@@ -92,7 +92,7 @@ test "a private key keeps its certificate through a key file" {
     }
 }
 
-priv fn issue(t: KeyType) needs { Ossl } fails { KeyErr, bssh.SshErr, OptionErr } {
+priv fn issue(t: KeyType) needs { Entropy } fails { KeyErr, bssh.SshErr, OptionErr } {
     let ca = Key.generate(.Mldsa87P384)?
     defer ca.wipe()
     let subject = Key.generate(t)?
@@ -121,14 +121,14 @@ priv fn issue(t: KeyType) needs { Ossl } fails { KeyErr, bssh.SshErr, OptionErr 
 }
 
 test "issues certificates for both types" {
-    provide { Ossl } {
+    provide { Entropy } {
         issue(.Mldsa87P384)?
         issue(.Mldsa44Ed25519)?
     }
 }
 
 test "encrypted key files round trip and reject a wrong passphrase" {
-    provide { Ossl } {
+    provide { Entropy } {
         for t in [KeyType.Mldsa87P384, KeyType.Mldsa44Ed25519] {
             let key = Key.generate(t)?
             let file = key.to_encrypted_private_file("c", "correct horse", 2u32)?
@@ -143,7 +143,7 @@ test "encrypted key files round trip and reject a wrong passphrase" {
 }
 
 test "wiping removes the private key" {
-    provide { Ossl } {
+    provide { Entropy } {
         let key = Key.generate(.Mldsa44Ed25519)?
         assert key.has_private()
         key.wipe()

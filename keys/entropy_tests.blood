@@ -1,11 +1,11 @@
 namespace sshkey
 
 test "physical entropy mixes a varying set of at least four sources" {
-    provide { Ossl } {
+    provide { Entropy } {
         let low: i32 = 8i32
         let high: i32 = 0i32
         for _ in 0..200 {
-            let used = ossl_mix_physical()
+            let used = crypto_mix_physical()
             assert used >= 4i32 && used <= 8i32
             if used < low { low = used }
             if used > high { high = used }
@@ -15,11 +15,11 @@ test "physical entropy mixes a varying set of at least four sources" {
 }
 
 test "random output never repeats" {
-    provide { Ossl } {
+    provide { Entropy } {
         let a: Vec<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
         let b = a.clone()
-        ok(ossl_random(mut a))?
-        ok(ossl_random(mut b))?
+        ok(crypto_random(mut a))?
+        ok(crypto_random(mut b))?
         assert a != b
     }
 }

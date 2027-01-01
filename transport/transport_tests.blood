@@ -1,6 +1,6 @@
 namespace sshtransport
 
-priv fn pair(t: sshkey.KeyType) -> (Transport, Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+priv fn pair(t: sshkey.KeyType) -> (Transport, Transport) needs { sshkey.Entropy } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
     let host = sshkey.Key.generate(t)?
     let blob = host.to_blob()?
     let keys: Vec<sshkey.Key> = []
@@ -9,7 +9,7 @@ priv fn pair(t: sshkey.KeyType) -> (Transport, Transport) needs { sshkey.Ossl } 
 }
 
 /// Passes bytes both ways until neither side has anything more to say.
-priv fn pump(mut c: Transport, mut s: Transport) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+priv fn pump(mut c: Transport, mut s: Transport) needs { sshkey.Entropy } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
     loop {
         let up = c.take_output()
         let down = s.take_output()
@@ -29,12 +29,12 @@ priv fn expect(mut t: Transport, text: str) {
     assert t.next_message() == .Some(msg(text))
 }
 
-priv fn refused(mut t: Transport, data: [u8]) -> bool needs { sshkey.Ossl } {
+priv fn refused(mut t: Transport, data: [u8]) -> bool needs { sshkey.Entropy } {
     let r: Option<()> = try t.feed(data)
     r.is_none()
 }
 
-priv fn handshake(t: sshkey.KeyType, kex: KexAlg) needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+priv fn handshake(t: sshkey.KeyType, kex: KexAlg) needs { sshkey.Entropy } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
     let (c, s) = pair(t)?
     defer c.close()
     defer s.close()
@@ -55,7 +55,7 @@ priv fn handshake(t: sshkey.KeyType, kex: KexAlg) needs { sshkey.Ossl } fails { 
 }
 
 test "handshake with every key exchange and host key type" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         for t in [sshkey.KeyType.Mldsa87P384, sshkey.KeyType.Mldsa44Ed25519] {
             for kex in [KexAlg.Mlkem768X25519, KexAlg.Mlkem768Nistp256] {
                 handshake(t, kex)?
@@ -65,7 +65,7 @@ test "handshake with every key exchange and host key type" {
 }
 
 test "keys are replaced on request, with messages held back and delivered in order" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let (c, s) = pair(.Mldsa44Ed25519)?
         pump(mut c, mut s)?
         let id = c.session_id()
@@ -86,7 +86,7 @@ test "keys are replaced on request, with messages held back and delivered in ord
 }
 
 test "an oversized message is refused at once, even while keys are being replaced" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let (c, s) = pair(.Mldsa44Ed25519)?
         pump(mut c, mut s)?
         let big = zeros(PACKET_MAX_SIZE)
@@ -103,7 +103,7 @@ test "an oversized message is refused at once, even while keys are being replace
 }
 
 test "keys are replaced once enough data has passed" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let (c, s) = pair(.Mldsa44Ed25519)?
         c.set_rekey_bytes(2000)
         pump(mut c, mut s)?
@@ -117,7 +117,7 @@ test "keys are replaced once enough data has passed" {
 }
 
 test "arrives whole when fed one byte at a time" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let (c, s) = pair(.Mldsa44Ed25519)?
         loop {
             let up = c.take_output()
@@ -131,7 +131,7 @@ test "arrives whole when fed one byte at a time" {
 }
 
 test "a client accepts only the host key it was given" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let (_, s) = pair(.Mldsa44Ed25519)?
         let other = sshkey.Key.generate(.Mldsa44Ed25519)?
         let c = Transport.client(other.to_blob()?)?
@@ -141,7 +141,7 @@ test "a client accepts only the host key it was given" {
 }
 
 test "a changed byte in any part of an encrypted packet ends the connection" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         // The length, the ciphertext and the tag.
         for at in [3u64, 9u64, 30u64] {
             let (c, s) = pair(.Mldsa44Ed25519)?
@@ -159,7 +159,7 @@ test "a changed byte in any part of an encrypted packet ends the connection" {
 }
 
 test "a replayed packet is refused" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let (c, s) = pair(.Mldsa44Ed25519)?
         pump(mut c, mut s)?
         c.send(msg("once"))?
@@ -171,7 +171,7 @@ test "a replayed packet is refused" {
 }
 
 /// An unencrypted packet, as anyone on the path could inject.
-priv fn clear_packet(payload: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+priv fn clear_packet(payload: [u8]) -> Vec<u8> needs { sshkey.Entropy } fails { TransportErr, bssh.SshErr } {
     let out = bssh.SshBuf.new()
     let off = Direction.off()
     seal(mut off, payload, mut out)?
@@ -179,7 +179,7 @@ priv fn clear_packet(payload: [u8]) -> Vec<u8> needs { sshkey.Ossl } fails { Tra
 }
 
 test "nothing can be slipped into the first key exchange" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let ignore: [u8; 5] = [MSG_IGNORE, 0u8, 0u8, 0u8, 0u8]
         // Before KEXINIT, and after it.
         for before in [true, false] {
@@ -205,7 +205,7 @@ test "nothing can be slipped into the first key exchange" {
     }
 }
 
-priv fn kexinit(kex: str, host: str, cipher: str) -> Vec<u8> needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr } {
+priv fn kexinit(kex: str, host: str, cipher: str) -> Vec<u8> needs { sshkey.Entropy } fails { TransportErr, bssh.SshErr } {
     let b = bssh.SshBuf.new()
     b.put_u8(MSG_KEXINIT)?
     b.put(zeros(16))?
@@ -224,14 +224,14 @@ priv fn kexinit(kex: str, host: str, cipher: str) -> Vec<u8> needs { sshkey.Ossl
     clear_packet(b.ptr())?
 }
 
-priv fn server_refuses(kex: str, host: str, cipher: str) -> bool needs { sshkey.Ossl } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
+priv fn server_refuses(kex: str, host: str, cipher: str) -> bool needs { sshkey.Entropy } fails { TransportErr, bssh.SshErr, sshkey.KeyErr } {
     let (_, s) = pair(.Mldsa87P384)?
     s.feed("SSH-2.0-test\r\n")?
     refused(mut s, kexinit(kex, host, cipher)?)
 }
 
 test "downgrades are refused" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let strict = "mlkem768x25519-sha256,kex-strict-c-v00@openssh.com"
         let host = "ssh-mldsa87-p384"
         assert !server_refuses(strict, host, CIPHER)?
@@ -245,7 +245,7 @@ test "downgrades are refused" {
 }
 
 test "bad identification strings are refused" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         for line in ["SSH-1.5-old\r\n", "SSH-1.99-old\r\n", "hello\r\n"] {
             let (_, s) = pair(.Mldsa44Ed25519)?
             assert refused(mut s, line)
@@ -258,7 +258,7 @@ test "bad identification strings are refused" {
 }
 
 test "an absurd length is refused without waiting for the body" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let (_, s) = pair(.Mldsa44Ed25519)?
         s.feed("SSH-2.0-test\r\n")?
         assert refused(mut s, [0xffu8, 0xffu8, 0xffu8, 0xffu8])
@@ -266,7 +266,7 @@ test "an absurd length is refused without waiting for the body" {
 }
 
 test "arbitrary input never traps" (seed: u64) {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let rng = std.rand.seeded(seed)
         let (_, spare) = pair(.Mldsa44Ed25519)?
         spare.close()
@@ -299,7 +299,7 @@ priv fn one(key: sshkey.Key) -> Vec<sshkey.Key> {
 }
 
 test "classical host keys and key exchange are refused by default" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let old = sshkey.Key.generate_with(.Ed25519, CLASSICAL)?
         let server: Option<Transport> = try Transport.server(one(old))
         assert server.is_none()
@@ -319,7 +319,7 @@ test "classical host keys and key exchange are refused by default" {
 }
 
 test "classical host keys and key exchange work when both ends allow them" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         for t in [sshkey.KeyType.Ed25519, sshkey.KeyType.Mldsa44Ed25519] {
             let host = sshkey.Key.generate_with(t, CLASSICAL)?
             let c = Transport.client_with(host.to_blob()?, CLASSICAL)?
@@ -337,7 +337,7 @@ test "classical host keys and key exchange work when both ends allow them" {
 }
 
 test "allowing classical algorithms still prefers a hybrid" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         let old = sshkey.Key.generate_with(.Ed25519, CLASSICAL)?
         let new = sshkey.Key.generate(.Mldsa44Ed25519)?
         // A server with both kinds of host key answers with the one the client trusts.
@@ -353,7 +353,7 @@ test "allowing classical algorithms still prefers a hybrid" {
 }
 
 test "both sides of each hybrid agree, and a low-order X25519 reply is refused" {
-    provide { sshkey.Ossl } {
+    provide { sshkey.Entropy } {
         for alg in [KexAlg.Mlkem768X25519, KexAlg.Mlkem768Nistp256] {
             let e = kex_keypair(alg)?
             let (reply, secret) = kex_encapsulate(alg, e.public.view_of())?

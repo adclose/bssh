@@ -1,6 +1,6 @@
 namespace sshkey
 
-priv fn upstream(priv_file: str, pub_line: str, fp: str) needs { Ossl } fails { KeyErr, bssh.SshErr } {
+priv fn upstream(priv_file: str, pub_line: str, fp: str) needs { Entropy } fails { KeyErr, bssh.SshErr } {
     let (key, _) = Key.from_private_file(priv_file)?
     let public = Key.from_line(pub_line)?
     assert key.equal(public)
@@ -12,14 +12,14 @@ priv fn upstream(priv_file: str, pub_line: str, fp: str) needs { Ossl } fails { 
 }
 
 test "reads OpenSSH's own ML-DSA-87 + P-384 test key" {
-    provide { Ossl } { upstream(UPSTREAM_P384_PRIV, UPSTREAM_P384_PUB, UPSTREAM_P384_FP)? }
+    provide { Entropy } { upstream(UPSTREAM_P384_PRIV, UPSTREAM_P384_PUB, UPSTREAM_P384_FP)? }
 }
 
 test "reads OpenSSH's own ML-DSA-44 + Ed25519 test key" {
-    provide { Ossl } { upstream(UPSTREAM_ED_PRIV, UPSTREAM_ED_PUB, UPSTREAM_ED_FP)? }
+    provide { Entropy } { upstream(UPSTREAM_ED_PRIV, UPSTREAM_ED_PUB, UPSTREAM_ED_FP)? }
 }
 
-priv fn rejects(k: Key, sig: [u8], data: [u8]) -> bool needs { Ossl } {
+priv fn rejects(k: Key, sig: [u8], data: [u8]) -> bool needs { Entropy } {
     let r: Option<()> = try k.verify(sig, data)
     r.is_none()
 }
@@ -30,7 +30,7 @@ priv fn flip(v: [u8], at: u64) -> Vec<u8> {
     out
 }
 
-priv fn exercise(t: KeyType) needs { Ossl } fails { KeyErr, bssh.SshErr } {
+priv fn exercise(t: KeyType) needs { Entropy } fails { KeyErr, bssh.SshErr } {
     let key = Key.generate(t)?
     let other = Key.generate(t)?
     let public = Key.from_blob(key.to_blob()?)?
@@ -57,15 +57,15 @@ priv fn exercise(t: KeyType) needs { Ossl } fails { KeyErr, bssh.SshErr } {
 }
 
 test "ML-DSA-87 + P-384 round trip and tampering" {
-    provide { Ossl } { exercise(.Mldsa87P384)? }
+    provide { Entropy } { exercise(.Mldsa87P384)? }
 }
 
 test "ML-DSA-44 + Ed25519 round trip and tampering" {
-    provide { Ossl } { exercise(.Mldsa44Ed25519)? }
+    provide { Entropy } { exercise(.Mldsa44Ed25519)? }
 }
 
 test "classical key types are refused" {
-    provide { Ossl } {
+    provide { Entropy } {
         let ed: Option<Key> = try Key.from_line("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5")
         let rsa: Option<Key> = try Key.from_line("ssh-rsa AAAAB3NzaC1yc2E=")
         assert ed.is_none() && rsa.is_none()
@@ -73,7 +73,7 @@ test "classical key types are refused" {
 }
 
 test "hostile blobs never trap" (seed: u64) {
-    provide { Ossl } {
+    provide { Entropy } {
         let rng = std.rand.seeded(seed)
         let good = Key.generate(.Mldsa44Ed25519)?
         let blob = good.to_blob()?
@@ -91,7 +91,7 @@ test "hostile blobs never trap" (seed: u64) {
 const CLASSICAL: Algorithms = Algorithms { classical: true }
 
 test "classical keys are refused everywhere unless asked for" {
-    provide { Ossl } {
+    provide { Entropy } {
         let made: Option<Key> = try Key.generate(.Ed25519)
         assert made.is_none()
         let key = Key.generate_with(.Ed25519, CLASSICAL)?
@@ -109,7 +109,7 @@ test "classical keys are refused everywhere unless asked for" {
 }
 
 test "ssh-ed25519 works when asked for" {
-    provide { Ossl } {
+    provide { Entropy } {
         let key = Key.generate_with(.Ed25519, CLASSICAL)?
         assert Key.from_blob_with(key.to_blob()?, CLASSICAL)?.equal_public(key)
         assert Key.from_line_with(key.to_line()?, CLASSICAL)?.equal_public(key)
@@ -128,7 +128,7 @@ test "ssh-ed25519 works when asked for" {
 }
 
 test "a classical key cannot sign or hold a certificate" {
-    provide { Ossl } {
+    provide { Entropy } {
         let classical = Key.generate_with(.Ed25519, CLASSICAL)?
         let modern = Key.generate(.Mldsa44Ed25519)?
         let p = CertParams {

@@ -1,0 +1,318 @@
+// The cryptography bssh uses, all of it from bssl. Every buffer's length is checked here.
+// They return 1 = ok, 0 = signature, key or passphrase rejected, -1 = failure.
+
+namespace sshkey
+
+const MLKEM_SEED: u64 = 64
+const MLKEM_PK: u64 = 1184
+const MLKEM_CT: u64 = 1088
+const HYBRID_PK: u64 = 1184 + 32
+const HYBRID_CT: u64 = 1088 + 32
+const HYBRID_SK: u64 = 2400 + 32
+const MAX_DATA: u64 = 1 << 20
+
+priv fn status(ok: bool) -> i32 { if ok { 1i32 } else { -1i32 } }
+
+/// Copies `from` into `out`; false, copying nothing, if the lengths differ.
+priv fn fill(mut out: [u8], from: [u8]) -> bool {
+    if out.len != from.len { return false }
+    for i in 0..from.len { out[i] = from[i] }
+    true
+}
+
+priv fn take(mut out: [u8], move found: Option<Vec<u8>>) -> bool {
+    let .Some(bytes) = found else { return false }
+    defer std.mem.volatile_zero(mut bytes)
+    fill(mut out, bytes.view_of())
+}
+
+// ---- randomness and digests ----
+
+pub fn crypto_random(mut out: [u8]) -> i32 needs { Entropy } {
+    if out.len > MAX_DATA { return -1i32 }
+    status(random_bytes(mut out))
+}
+
+/// Padding for packets: the system's generator and the clock, without the full sample.
+pub fn crypto_padding(mut out: [u8]) -> i32 needs { Entropy } {
+    if out.len > 512 { return -1i32 }
+    status(padding_bytes(mut out))
+}
+
+pub fn crypto_digest(bits: i32, data: [u8], mut out: [u8]) -> i32 {
+    if bits == 256i32 { return status(take(mut out, .Some(bsha2.sha256(data)))) }
+    if bits == 512i32 { return status(take(mut out, .Some(bsha2.sha512(data)))) }
+    -1i32
+}
+
+// ---- ML-DSA ----
+
+priv fn mldsa_level(level: i32) -> Option<u64> {
+    if level == 44i32 { .Some(44) } else if level == 87i32 { .Some(87) } else { .None }
+}
+
+pub fn crypto_mldsa_public(level: i32, seed: [u8], mut pk: [u8]) -> i32 {
+    let .Some(l) = mldsa_level(level) else { return -1i32 }
+    let made = try { bmldsa.public_key(l, seed)? }
+    let .Ok(public) = made else { return -1i32 }
+    status(fill(mut pk, public.view_of()))
+}
+
+pub fn crypto_mldsa_sign(level: i32, seed: [u8], context: [u8], msg: [u8], mut sig: [u8]) -> i32 needs { Entropy } {
+    let .Some(l) = mldsa_level(level) else { return -1i32 }
+    let randomness = Vec.filled(32, 0u8)
+    defer std.mem.volatile_zero(mut randomness)
+    if !random_bytes(mut randomness) { return -1i32 }
+    let made = try { bmldsa.sign(l, seed, context, msg, randomness.view_of())? }
+    let .Ok(signature) = made else { return -1i32 }
+    status(fill(mut sig, signature.view_of()))
+}
+
+pub fn crypto_mldsa_verify(level: i32, pk: [u8], context: [u8], msg: [u8], sig: [u8]) -> i32 {
+    let .Some(l) = mldsa_level(level) else { return 0i32 }
+    if bmldsa.verify(l, pk, context, msg, sig) { 1i32 } else { 0i32 }
+}
+
+// ---- Ed25519 ----
+
+pub fn crypto_ed25519_public(seed: [u8], mut pk: [u8]) -> i32 {
+    status(take(mut pk, bec.ed25519_public(seed)))
+}
+
+pub fn crypto_ed25519_sign(seed: [u8], msg: [u8], mut sig: [u8]) -> i32 {
+    status(take(mut sig, bec.ed25519_sign(seed, msg)))
+}
+
+pub fn crypto_ed25519_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 {
+    if bec.ed25519_verify(pk, msg, sig) { 1i32 } else { 0i32 }
+}
+
+// ---- P-384 ----
+
+pub fn crypto_p384_check_public(pk: [u8]) -> i32 {
+    if bec.p384_on_curve(pk) { 1i32 } else { 0i32 }
+}
+
+/// 1 if `pk` is the point of the scalar `sk`.
+pub fn crypto_p384_check_private(sk: [u8], pk: [u8]) -> i32 {
+    let .Some(mine) = bec.p384_public(sk) else { return 0i32 }
+    if mine.view_of() == pk { 1i32 } else { 0i32 }
+}
+
+/// A new scalar and its point. A draw outside the group order (about 1 in 2^190 for P-384, 2^32 for
+/// P-256) is drawn again.
+priv fn ec_generate(p384: bool, mut sk: [u8], mut pk: [u8]) -> bool needs { Entropy } {
+    for _ in 0..8u64 {
+        if !random_bytes(mut sk) { return false }
+        let made = if p384 { bec.p384_public(sk) } else { bec.p256_public(sk) }
+        if made is .Some(public) { return fill(mut pk, public.view_of()) }
+    }
+    false
+}
+
+pub fn crypto_p384_generate(mut sk: [u8], mut pk: [u8]) -> i32 needs { Entropy } {
+    if sk.len != 48 || pk.len != 97 { return -1i32 }
+    status(ec_generate(true, mut sk, mut pk))
+}
+
+/// ECDSA with SHA-384. The nonce hashes fresh randomness with the key and the digest, so a failing
+/// generator alone does not repeat it.
+pub fn crypto_p384_sign(sk: [u8], pk: [u8], msg: [u8], mut sig: [u8]) -> i32 needs { Entropy } {
+    if sk.len != 48 || sig.len != 96 || crypto_p384_check_private(sk, pk) != 1i32 { return -1i32 }
+    let digest = bsha2.sha384(msg)
+    let fresh = Vec.filled(64, 0u8)
+    defer std.mem.volatile_zero(mut fresh)
+    for _ in 0..8u64 {
+        if !random_bytes(mut fresh) { return -1i32 }
+        let h = bsha2.Sha512.new_384()
+        h.update(fresh.view_of())
+        h.update(sk)
+        h.update(digest.view_of())
+        let nonce = h.finish()
+        let made = bec.p384_sign(sk, digest.view_of(), nonce.view_of())
+        std.mem.volatile_zero(mut nonce)
+        if made is .Some(rs) { return status(fill(mut sig, rs.view_of())) }
+    }
+    -1i32
+}
+
+pub fn crypto_p384_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 {
+    let digest = bsha2.sha384(msg)
+    if bec.p384_verify(pk, digest.view_of(), sig) { 1i32 } else { 0i32 }
+}
+
+// ---- AES ----
+
+/// AES-256-GCM or CTR. GCM has a 12-byte IV and a 16-byte tag, CTR a 16-byte IV and none. Returns 0
+/// if the tag does not verify, and `out` then holds nothing.
+priv fn aes(gcm: bool, encrypt: bool, key: [u8], iv: [u8], aad: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 {
+    if key.len != 32 || iv.len != (if gcm { 12u64 } else { 16u64 }) || data.len != out.len
+        || data.len > MAX_DATA || tag.len != (if gcm { 16u64 } else { 0u64 }) {
+        return -1i32
+    }
+    let k = baes.Aes256.new(key)
+    defer k.wipe()
+    if !gcm { return status(take(mut out, .Some(k.ctr(iv, data)))) }
+    if encrypt {
+        let (sealed, mine) = k.seal(iv, aad, data)
+        return status(fill(mut out, sealed.view_of()) && fill(mut tag, mine.view_of()))
+    }
+    let opened = k.open(iv, aad, data, tag)
+    if opened is .None {
+        std.mem.volatile_zero(mut out)
+        return 0i32
+    }
+    status(take(mut out, opened))
+}
+
+/// AES-256 for private key files.
+pub fn crypto_aes256(gcm: i32, encrypt: i32, key: [u8], iv: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 {
+    let none: Vec<u8> = []
+    aes(gcm != 0i32, encrypt != 0i32, key, iv, none.view_of(), data, mut out, mut tag)
+}
+
+/// AES-256-GCM with associated data, for the transport.
+pub fn crypto_gcm(encrypt: i32, key: [u8], iv: [u8], aad: [u8], data: [u8], mut out: [u8], mut tag: [u8]) -> i32 {
+    if aad.len > 64 || tag.len != 16 { return -1i32 }
+    aes(true, encrypt != 0i32, key, iv, aad, data, mut out, mut tag)
+}
+
+// ---- key encapsulation ----
+
+priv fn mlkem_pair(seed: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let made = try { bmlkem.keygen(seed)? }
+    let .Ok(pair) = made else { return .None }
+    .Some(pair)
+}
+
+pub fn crypto_mlkem_public(seed: [u8], mut pk: [u8]) -> i32 {
+    let .Some((public, secret)) = mlkem_pair(seed) else { return -1i32 }
+    std.mem.volatile_zero(mut secret)
+    status(fill(mut pk, public.view_of()))
+}
+
+/// 1, or 0 if the public key is not acceptable, or -1.
+priv fn mlkem_encapsulate(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 needs { Entropy } {
+    let m = Vec.filled(32, 0u8)
+    defer std.mem.volatile_zero(mut m)
+    if !random_bytes(mut m) { return -1i32 }
+    let made = try { bmlkem.encapsulate(pk, m.view_of())? }
+    let .Ok((ciphertext, shared)) = made else { return 0i32 }
+    defer std.mem.volatile_zero(mut shared)
+    status(fill(mut ct, ciphertext.view_of()) && fill(mut ss, shared.view_of()))
+}
+
+priv fn mlkem_decapsulate(secret: [u8], ct: [u8], mut ss: [u8]) -> bool {
+    let made = try { bmlkem.decapsulate(secret, ct)? }
+    let .Ok(shared) = made else { return false }
+    defer std.mem.volatile_zero(mut shared)
+    fill(mut ss, shared.view_of())
+}
+
+pub fn crypto_mlkem_encaps(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 needs { Entropy } {
+    if pk.len != MLKEM_PK || ct.len != MLKEM_CT || ss.len != 32 { return -1i32 }
+    mlkem_encapsulate(pk, mut ct, mut ss)
+}
+
+pub fn crypto_mlkem_decaps(seed: [u8], ct: [u8], mut ss: [u8]) -> i32 {
+    if ct.len != MLKEM_CT || ss.len != 32 { return -1i32 }
+    let .Some((_, secret)) = mlkem_pair(seed) else { return -1i32 }
+    defer std.mem.volatile_zero(mut secret)
+    status(mlkem_decapsulate(secret.view_of(), ct, mut ss))
+}
+
+// ---- the mlkem768x25519 hybrid: ML-KEM's value followed by X25519's, in every field ----
+
+/// The server's side. 0 if the peer's value is not acceptable.
+pub fn crypto_mlkem768x25519_encaps(pk: [u8], mut ct: [u8], mut ss: [u8]) -> i32 needs { Entropy } {
+    if pk.len != HYBRID_PK || ct.len != HYBRID_CT || ss.len != 64 { return -1i32 }
+    let reply: Vec<u8> = Vec.filled(MLKEM_CT, 0u8)
+    let kem: Vec<u8> = Vec.filled(32, 0u8)
+    defer std.mem.volatile_zero(mut kem)
+    let r = mlkem_encapsulate(pk[0..MLKEM_PK], mut reply, mut kem)
+    if r != 1i32 { return r }
+    let sk: Vec<u8> = Vec.filled(32, 0u8)
+    let public: Vec<u8> = Vec.filled(32, 0u8)
+    let ec: Vec<u8> = Vec.filled(32, 0u8)
+    defer std.mem.volatile_zero(mut sk)
+    defer std.mem.volatile_zero(mut ec)
+    if crypto_x25519_generate(mut sk, mut public) != 1i32 { return -1i32 }
+    let agreed = crypto_x25519_shared(sk.view_of(), pk[MLKEM_PK..pk.len], mut ec)
+    if agreed != 1i32 { return agreed }
+    for i in 0..MLKEM_CT { ct[i] = reply[i] }
+    for i in 0..32u64 {
+        ct[MLKEM_CT + i] = public[i]
+        ss[i] = kem[i]
+        ss[32 + i] = ec[i]
+    }
+    1i32
+}
+
+/// The client's side. The private value is ML-KEM's decapsulation key followed by X25519's.
+pub fn crypto_mlkem768x25519_generate(mut sk: [u8], mut pk: [u8]) -> i32 needs { Entropy } {
+    let ok = sk.len == HYBRID_SK && pk.len == HYBRID_PK && hybrid_generate(mut sk, mut pk)
+    if !ok { std.mem.volatile_zero(mut sk) }
+    status(ok)
+}
+
+priv fn hybrid_generate(mut sk: [u8], mut pk: [u8]) -> bool needs { Entropy } {
+    if sk.len != HYBRID_SK || pk.len != HYBRID_PK { return false }
+    let seed = Vec.filled(MLKEM_SEED, 0u8)
+    let scalar = Vec.filled(32, 0u8)
+    defer std.mem.volatile_zero(mut seed)
+    defer std.mem.volatile_zero(mut scalar)
+    if !random_bytes(mut seed) || !random_bytes(mut scalar) { return false }
+    let .Some((public, secret)) = mlkem_pair(seed.view_of()) else { return false }
+    defer std.mem.volatile_zero(mut secret)
+    let .Some(ec) = bec.x25519_public(scalar.view_of()) else { return false }
+    for i in 0..2400u64 { sk[i] = secret[i] }
+    for i in 0..MLKEM_PK { pk[i] = public[i] }
+    for i in 0..32u64 {
+        sk[2400 + i] = scalar[i]
+        pk[MLKEM_PK + i] = ec[i]
+    }
+    true
+}
+
+/// 0 if the peer's reply is not acceptable.
+pub fn crypto_mlkem768x25519_decaps(sk: [u8], ct: [u8], mut ss: [u8]) -> i32 {
+    if sk.len != HYBRID_SK || ct.len != HYBRID_CT || ss.len != 64 { return -1i32 }
+    let kem: Vec<u8> = Vec.filled(32, 0u8)
+    let ec: Vec<u8> = Vec.filled(32, 0u8)
+    defer std.mem.volatile_zero(mut kem)
+    defer std.mem.volatile_zero(mut ec)
+    if !mlkem_decapsulate(sk[0..2400], ct[0..MLKEM_CT], mut kem)
+        || crypto_x25519_shared(sk[2400..sk.len], ct[MLKEM_CT..ct.len], mut ec) != 1i32 {
+        std.mem.volatile_zero(mut ss)
+        return 0i32
+    }
+    for i in 0..32u64 {
+        ss[i] = kem[i]
+        ss[32 + i] = ec[i]
+    }
+    1i32
+}
+
+// ---- key agreement ----
+
+pub fn crypto_x25519_generate(mut sk: [u8], mut pk: [u8]) -> i32 needs { Entropy } {
+    if sk.len != 32 || pk.len != 32 || !random_bytes(mut sk) { return -1i32 }
+    status(take(mut pk, bec.x25519_public(sk)))
+}
+
+/// 0 for a peer value that is the wrong length or of small order (RFC 7748).
+pub fn crypto_x25519_shared(sk: [u8], peer: [u8], mut out: [u8]) -> i32 {
+    if sk.len != 32 || out.len != 32 { return -1i32 }
+    if take(mut out, bec.x25519(sk, peer)) { 1i32 } else { 0i32 }
+}
+
+pub fn crypto_p256_generate(mut sk: [u8], mut pk: [u8]) -> i32 needs { Entropy } {
+    if sk.len != 32 || pk.len != 65 { return -1i32 }
+    status(ec_generate(false, mut sk, mut pk))
+}
+
+/// 0 if the peer's point is rejected.
+pub fn crypto_p256_shared(sk: [u8], pk: [u8], peer: [u8], mut out: [u8]) -> i32 {
+    if sk.len != 32 || out.len != 32 || pk.len != 65 { return -1i32 }
+    if take(mut out, bec.p256_shared(sk, peer)) { 1i32 } else { 0i32 }
+}
