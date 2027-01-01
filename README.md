@@ -37,18 +37,20 @@ at the top of each translated file.
 
 ```sh
 # the buffer only: no C code
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.3.0 --path wire --name bssh
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path wire --name bssh
 # keys (brings bssh with it)
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.3.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path keys --name sshkey --allow-ffi
 # transport: add sshkey first, as above, which approves the C code it brings in
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.3.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path transport --name sshtransport --allow-ffi
 # SFTP server: no C code (brings bssh with it)
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.4.0 --path sftp --name sshsftp
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path sftp --name sshsftp
 # the whole server: add in this order, which approves the C code at each level
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.8.0 --path keys --name sshkey --allow-ffi
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.8.0 --path transport --name sshtransport --allow-ffi
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.8.0 --path server --name sshserver --allow-ffi
-blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.8.0 --path sftp --name sshsftp
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path keys --name sshkey --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path transport --name sshtransport --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path server --name sshserver --allow-ffi
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path sftp --name sshsftp
+# SHA-2 from the OpenSSL translation (not for security use): no C code
+blood pkg add https://github.com/adclose/bssh-bssl.git --tag v0.9.0 --path bssl/sha2 --name bsha2
 ```
 
 `v0.1.0` had the buffer at the repository root and still installs as before.
