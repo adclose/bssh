@@ -237,6 +237,7 @@ priv fn substitute(word: [u8; 4], mut out: [u8; 4]) {
     unslice(q, mut bytes)
     for i in 0..4u64 { out[i] = bytes[i] }
     std.mem.volatile_zero_slice(mut q[0..8])
+    std.mem.volatile_zero_slice(mut bytes[0..64])
 }
 
 pub fn Aes256.new(key: [u8]) -> Aes256 requires key.len == KEY_BYTES {
@@ -258,6 +259,7 @@ pub fn Aes256.new(key: [u8]) -> Aes256 requires key.len == KEY_BYTES {
             t = s
         }
         for j in 0..4u64 { w[4 * i + j] = w[4 * (i - 8) + j] ^ t[j] }
+        std.mem.volatile_zero_slice(mut t[0..4])
         i = i + 1
     }
     let round_keys: Vec<u64> = Vec.with_capacity(120)
@@ -267,6 +269,8 @@ pub fn Aes256.new(key: [u8]) -> Aes256 requires key.len == KEY_BYTES {
         let q: [u64; 8] = [0u64; 8]
         slice(bytes, mut q)
         for b in 0..8u64 { round_keys.push(q[b]) }
+        std.mem.volatile_zero_slice(mut bytes[0..64])
+        std.mem.volatile_zero_slice(mut q[0..8])
     }
     std.mem.volatile_zero(mut w)
     Aes256 { round_keys: round_keys }
@@ -291,10 +295,11 @@ priv fn Aes256.encrypt4(k: Aes256, mut bytes: [u8; 64]) {
     shift_rows(mut q)
     for b in 0..8u64 { q[b] = q[b] ^ k.round_keys[112 + b] }
     unslice(q, mut bytes)
+    std.mem.volatile_zero_slice(mut q[0..8])
 }
 
 /// XORs the keystream into `data`. The counter is the whole block (CTR mode), or its last 32 bits (GCM).
-priv fn Aes256.stream(k: Aes256, counter: [u8; 16], narrow: bool, data: [u8], mut out: Vec<u8>) {
+priv fn stream(k: Aes256, counter: [u8; 16], narrow: bool, data: [u8], mut out: Vec<u8>) {
     let block = counter
     let keys: [u8; 64] = [0u8; 64]
     let at = 0u64
@@ -323,7 +328,7 @@ pub fn Aes256.ctr(k: Aes256, iv: [u8], data: [u8]) -> Vec<u8> requires iv.len ==
     let counter: [u8; 16] = [0u8; 16]
     for i in 0..16u64 { counter[i] = iv[i] }
     let out: Vec<u8> = Vec.with_capacity(data.len)
-    k.stream(counter, false, data, mut out)
+    stream(k, counter, false, data, mut out)
     out
 }
 
@@ -358,8 +363,8 @@ priv fn reverse(x: u64) -> u64 {
 
 @derive(Copy)
 priv struct Ghash {
-    h0: u64,
-    h1: u64,
+    // The hash key: low half, then high half.
+    h: [u64; 2],
     y0: u64,
     y1: u64,
 }
@@ -369,11 +374,11 @@ priv fn Ghash.block(mut g: Ghash, high: u64, low: u64) {
     let y0 = g.y0 ^ low
     let y0r = reverse(y0)
     let y1r = reverse(y1)
-    let h0r = reverse(g.h0)
-    let h1r = reverse(g.h1)
-    let z0 = clmul(y0, g.h0)
-    let z1 = clmul(y1, g.h1)
-    let z2 = clmul(y0 ^ y1, g.h0 ^ g.h1) ^ z0 ^ z1
+    let h0r = reverse(g.h[0])
+    let h1r = reverse(g.h[1])
+    let z0 = clmul(y0, g.h[0])
+    let z1 = clmul(y1, g.h[1])
+    let z2 = clmul(y0 ^ y1, g.h[0] ^ g.h[1]) ^ z0 ^ z1
     let r0 = clmul(y0r, h0r)
     let r1 = clmul(y1r, h1r)
     let r2 = clmul(y0r ^ y1r, h0r ^ h1r) ^ r0 ^ r1
@@ -419,7 +424,7 @@ priv fn Aes256.tag(k: Aes256, iv: [u8], aad: [u8], ciphertext: [u8]) -> Vec<u8> 
     k.encrypt4(mut bytes)
     let first: Vec<u8> = Vec.with_capacity(32)
     for i in 0..32u64 { first.push(bytes[i]) }
-    let g = Ghash { h1: word(first.view_of(), 0), h0: word(first.view_of(), 8), y0: 0, y1: 0 }
+    let g = Ghash { h: [word(first.view_of(), 8), word(first.view_of(), 0)], y0: 0, y1: 0 }
     g.all(aad)
     g.all(ciphertext)
     g.block(aad.len.wrapping_mul(8), ciphertext.len.wrapping_mul(8))
@@ -428,8 +433,7 @@ priv fn Aes256.tag(k: Aes256, iv: [u8], aad: [u8], ciphertext: [u8]) -> Vec<u8> 
     for i in 0..8u64 { tag.push((g.y0 >> (56 - 8 * i)).to_u8() ^ first[24 + i]) }
     std.mem.volatile_zero(mut first)
     std.mem.volatile_zero_slice(mut bytes[0..64])
-    g.h0 = 0
-    g.h1 = 0
+    std.mem.volatile_zero_slice(mut g.h[0..2])
     tag
 }
 
@@ -443,7 +447,7 @@ priv fn gcm_counter(iv: [u8]) -> [u8; 16] requires iv.len == IV_BYTES {
 /// GCM encryption: the ciphertext and the 16-byte tag. Never use an IV twice with one key.
 pub fn Aes256.seal(k: Aes256, iv: [u8], aad: [u8], plaintext: [u8]) -> (Vec<u8>, Vec<u8>) requires iv.len == IV_BYTES {
     let out: Vec<u8> = Vec.with_capacity(plaintext.len)
-    k.stream(gcm_counter(iv), true, plaintext, mut out)
+    stream(k, gcm_counter(iv), true, plaintext, mut out)
     let tag = k.tag(iv, aad, out.view_of())
     (out, tag)
 }
@@ -456,6 +460,6 @@ pub fn Aes256.open(k: Aes256, iv: [u8], aad: [u8], ciphertext: [u8], tag: [u8]) 
     for i in 0..16u64 { differs = differs | (want[i] ^ tag[i]) }
     if differs.black_box() != 0u8 { return .None }
     let out: Vec<u8> = Vec.with_capacity(ciphertext.len)
-    k.stream(gcm_counter(iv), true, ciphertext, mut out)
+    stream(k, gcm_counter(iv), true, ciphertext, mut out)
     .Some(out)
 }

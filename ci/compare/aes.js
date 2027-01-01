@@ -77,6 +77,18 @@ for (const [n, start] of [[1, msg(16, 1, 0)], [200, msg(16, 13, 2)], [200, Buffe
 }
 t += `}
 
+test "GCM's counter wraps in its last four bytes only" {
+    let k = Aes256.new(message(32, 7, 1).view_of())
+    let zero = Vec.filled(16, 0u8)
+    let last: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 255u8, 255u8, 255u8, 255u8]
+    let first: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 0u8, 0u8, 0u8, 0u8]
+    let want = k.ctr(last, zero.view_of())
+    for x in k.ctr(first, zero.view_of()).view_of() { want.push(x) }
+    let got: Vec<u8> = []
+    stream(k, last, true, Vec.filled(32, 0u8).view_of(), mut got)
+    assert got == want
+}
+
 priv fn refused(k: Aes256, iv: Vec<u8>, aad: Vec<u8>, ct: Vec<u8>, tag: Vec<u8>) -> bool {
     k.open(iv.view_of(), aad.view_of(), ct.view_of(), tag.view_of()) is .None
 }
@@ -90,6 +102,11 @@ test "GCM refuses any change, and a short tag" {
     let bad = tag.clone()
     bad[15] = bad[15] ^ 1u8
     assert refused(k, iv, aad, ct, bad)
+    for at in [0u64, 7] {
+        let other = tag.clone()
+        other[at] = other[at] ^ 1u8
+        assert refused(k, iv, aad, ct, other)
+    }
     let changed = ct.clone()
     changed[39] = changed[39] ^ 128u8
     assert refused(k, iv, aad, changed, tag)
