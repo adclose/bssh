@@ -10,25 +10,29 @@ namespace bsshd
 const USAGE: str = "usage: bsshd PORT HOST_KEY USER AUTHORIZED_KEYS DIRECTORY [ADDRESS]"
 const SESSIONS: u64 = 10
 
-layer OneUser(name: Vec<u8>, keys: Vec<Vec<u8>>): sshserver.Auth {
+layer OneUser(name: str, keys: Vec<Vec<u8>>): sshserver.Auth needs { std.sys.Stdio } {
     fn methods(_user: [u8]) -> Vec<Vec<sshserver.Method>> { [[.PublicKey]] }
     fn public_key(user: [u8], blob: [u8]) -> bool {
         let known = false
         for key in keys {
             if key.view_of() == blob { known = true }
         }
-        known && user == name.view_of()
+        known && user == std.bytes.of_str(name)
     }
     fn password(_user: [u8], _password: [u8]) -> bool { false }
     fn prompt(_user: [u8]) -> str { "" }
     fn respond(_user: [u8], _answer: [u8]) -> bool { false }
     fn accept(_user: [u8], _key: [u8], _signature: [u8], _signed: [u8]) -> bool { true }
-    fn session(_user: [u8]) -> sshsftp.Options { sshsftp.Options { home: "/", user: "u" } }
-    fn record(_user: [u8], _method: str, _outcome: sshserver.Outcome) {}
+    fn session(_user: [u8]) -> sshsftp.Options { sshsftp.Options { home: "/", user: name.clone() } }
+    // The name is the client's to choose, so it is left out of the log.
+    fn record(_user: [u8], method: str, outcome: sshserver.Outcome) {
+        std.sys.Stdio.eprintln("bsshd: ${method} login: ${outcome}")
+    }
 }
 
-/// Keys whose line asks for nothing the server cannot enforce. A line with a source address, an
-/// expiry, a forced command or `cert-authority` is refused, not applied without it.
+/// The keys of the lines that can be honoured. A line with `from=`, an expiry, `command=`,
+/// `cert-authority` or `verify-required` is refused, not applied without it. Other options are about
+/// forwarding, terminals and shells, which this server does not have at all.
 priv fn authorized(text: str) -> Vec<Vec<u8>> needs { std.sys.Stdio, sshkey.Entropy } {
     let keys: Vec<Vec<u8>> = []
     let number = 0u64
@@ -60,18 +64,17 @@ priv fn usable(line: str) -> Option<Vec<u8>> needs { sshkey.Entropy } fails { ss
 }
 
 struct Config {
-    priv host_key: Vec<u8>,
-    priv user: Vec<u8>,
+    priv host_key: sshkey.Key,
+    priv user: str,
     priv keys: Vec<Vec<u8>>,
     priv root: i32,
 }
 
 /// One session, start to finish.
-priv fn session(move socket: std.os.Fd, config: Config) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, sshkey.Entropy } fails { sshkey.KeyErr, bssh.SshErr, sshserver.ConnErr } {
+priv fn session(move socket: std.os.Fd, config: Config) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, sshkey.Entropy } fails { sshserver.ConnErr } {
     defer std.sys.Net.close_quiet(move socket)
-    let (host, _) = sshkey.Key.from_private_file(config.host_key.view_of())?
     let held: Vec<sshkey.Key> = []
-    held.push(move host)
+    held.push(config.host_key.clone())
     let now = std.time.wall_ns()
     let seconds = std.num.max(now / 1_000_000_000i64, 0i64).to_u64()
     let allowed: Vec<Vec<u8>> = []
@@ -104,13 +107,17 @@ priv fn serve(listener: std.os.Fd, config: Config) needs { std.sys.Net, std.sys.
 
 /// Everything that can fail before serving: the arguments, the files and the socket.
 priv fn start(args: Vec<str>) -> Option<(std.os.Fd, Config)> needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.os.Libc, sshkey.Entropy }
-    fails { std.sys.IoError, std.Malformed, std.Overflow, std.os.Errno, sshkey.KeyErr, bssh.SshErr } {
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.os.Errno, sshkey.KeyErr, bssh.SshErr, sshserver.ConnErr } {
     if args.len() < 5 || args.len() > 6 { return .None }
     let port = std.num.parse_u64(args[0])?
     if port > 65535 { return .None }
-    let host_key = std.sys.Fs.read(args[1])?
-    // Fail now, not at the first connection.
-    let (_, _) = sshkey.Key.from_private_file(host_key.view_of())?
+    let file = std.sys.Fs.read(args[1])?
+    defer std.mem.volatile_zero(mut file)
+    let (host_key, _) = sshkey.Key.from_private_file(file.view_of())?
+    // Fail now, not at the first connection: not every key can be a host key.
+    let held: Vec<sshkey.Key> = []
+    held.push(host_key.clone())
+    let _ = sshserver.Connection.new(move held)?
     let keys = authorized(std.sys.Fs.read_text(args[3])?)
     if keys.len() == 0 {
         std.sys.Stdio.eprintln("bsshd: no usable key in ${args[3]}")
@@ -119,9 +126,10 @@ priv fn start(args: Vec<str>) -> Option<(std.os.Fd, Config)> needs { std.sys.Fs,
     // Held for as long as the process runs.
     let root = std.os.DirFd.open_path_bytes(std.bytes.of_str(args[4]).view_of(), true)?.into_raw()
     let address = if args.len() == 6 { args[5].clone() } else { "127.0.0.1" }
-    let addr = std.sys.SocketAddr.parse("${address}:${port}")?
+    let shown = if address.contains(":") { "[${address}]" } else { address.clone() }
+    let addr = std.sys.SocketAddr.parse("${shown}:${port}")?
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
-    let config = Config { host_key: host_key, user: std.bytes.of_str(args[2]), keys, root }
+    let config = Config { host_key, user: args[2].clone(), keys, root }
     std.sys.Stdio.eprintln("bsshd: listening on ${address}, port ${args[0]}")
     .Some((listener, config))
 }
