@@ -67,6 +67,42 @@ with tempfile.TemporaryDirectory() as d:
 ''' % (5 + 2 * n, level + n, level, sha(public), level, context, len(msg), n, level, sha(sig), level, context, len(msg), n))
         t += 'test "ML-DSA-%d matches OpenSSL" {\n%s}\n\n' % (level, ''.join(seeds))
 
+    for level in (44, 65, 87):
+        seed, rnd, msg = message(32, 5, level), message(32, 13, 2), message(33, 3, 1)
+        open(d + '/msg', 'wb').write(msg)
+        run('genpkey', '-algorithm', 'ML-DSA-%d' % level, '-pkeyopt', 'hexseed:' + seed.hex(), '-out', d + '/k.pem')
+        run('pkeyutl', '-sign', '-rawin', '-inkey', d + '/k.pem', '-in', d + '/msg', '-out', d + '/sig',
+            '-pkeyopt', 'hextest-entropy:' + rnd.hex())
+        t += '''test "ML-DSA-%d uses the signing randomness as OpenSSL does" {
+    let signature = sign(%d, message(32, 5, %d).view_of(), [], message(33, 3, 1).view_of(), message(32, 13, 2).view_of())?
+    assert hex(bsha3.sha3_256(signature.view_of())) == "%s"
+}
+
+''' % (level, level, level, sha(open(d + '/sig', 'rb').read()))
+
+t += '''test "bad levels and lengths are refused, and changed signatures at every level" {
+    assert (try { public_key(45, message(32, 1, 0).view_of())? }).is_err()
+    assert (try { public_key(44, message(31, 1, 0).view_of())? }).is_err()
+    assert (try { public_bytes(0)? }).is_err()
+    assert (try { signature_bytes(88)? }).is_err()
+    let seed = message(32, 1, 2)
+    assert (try { sign(44, seed.view_of(), [], [], message(31, 1, 0).view_of())? }).is_err()
+    for level in [65u64, 87] {
+        let public = public_key(level, seed.view_of())?
+        let signature = sign(level, seed.view_of(), [], seed.view_of(), seed.view_of())?
+        let n = signature_bytes(level)?
+        assert verify(level, public.view_of(), [], seed.view_of(), signature.view_of())
+        assert !verify(45, public.view_of(), [], seed.view_of(), signature.view_of())
+        assert !verify(level, public.view_of(), message(256, 1, 0).view_of(), seed.view_of(), signature.view_of())
+        for at in [0u64, 100, n - 60, n - 2, n - 1] {
+            let bad = signature.clone()
+            bad[at] = bad[at] ^ 1u8
+            assert !verify(level, public.view_of(), [], seed.view_of(), bad.view_of())
+        }
+    }
+}
+
+'''
 t += '''priv fn refused(level: u64, seed: u64, context: u64) -> bool {
     let zero = Vec.filled(32, 0u8)
     try { sign(level, message(seed, 1, 0).view_of(), message(context, 1, 0).view_of(), [], zero.view_of())? }.is_err()
@@ -115,6 +151,12 @@ test "arithmetic mod q agrees with division at its edges" {
             let (high, low) = decompose(r, p)
             assert (high * 2 * p.gamma2 + low) % 8380417 == r && magnitude(low) <= p.gamma2
             r = r + 997
+        }
+        for k in 0..(8380417 - 1) / (2 * p.gamma2) {
+            for r in [k * 2 * p.gamma2 + p.gamma2 - 1, k * 2 * p.gamma2 + p.gamma2, k * 2 * p.gamma2 + p.gamma2 + 1] {
+                let (high, low) = decompose(r, p)
+                assert (high * 2 * p.gamma2 + low) % 8380417 == r && magnitude(low) <= p.gamma2
+            }
         }
         for r in 8380417 - p.gamma2 - 2..8380417u64 {
             let (high, low) = decompose(r, p)
