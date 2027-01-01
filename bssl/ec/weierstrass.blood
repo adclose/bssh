@@ -73,11 +73,13 @@ priv struct Curve {
     x: [u64; 18],
     y: [u64; 18],
     bytes: u64,
+    /// The bit length of the group order: what ECDSA truncates a digest to.
+    bits: u64,
 }
 
-priv fn p256() -> Curve { Curve { p: P256_P, n: P256_N, b: P256_B, x: P256_X, y: P256_Y, bytes: 32 } }
-priv fn p384() -> Curve { Curve { p: P384_P, n: P384_N, b: P384_B, x: P384_X, y: P384_Y, bytes: 48 } }
-priv fn p521() -> Curve { Curve { p: P521_P, n: P521_N, b: P521_B, x: P521_X, y: P521_Y, bytes: 66 } }
+priv fn p256() -> Curve { Curve { p: P256_P, n: P256_N, b: P256_B, x: P256_X, y: P256_Y, bytes: 32, bits: 256 } }
+priv fn p384() -> Curve { Curve { p: P384_P, n: P384_N, b: P384_B, x: P384_X, y: P384_Y, bytes: 48, bits: 384 } }
+priv fn p521() -> Curve { Curve { p: P521_P, n: P521_N, b: P521_B, x: P521_X, y: P521_Y, bytes: 66, bits: 521 } }
 
 // Projective, coordinates in Montgomery form. The identity is (0 : 1 : 0).
 priv struct Point {
@@ -182,11 +184,33 @@ priv fn Curve.shared(c: Curve, scalar: [u8], peer: [u8]) -> Option<Vec<u8>> requ
     .Some(out)
 }
 
+/// ECDSA's digest: the leftmost `bits` bits of the hash, as the order requires, then reduced modulo the
+/// order so it fits the arithmetic. `digest` is at most c.bytes bytes; a shorter one (SHA-512 is 64 for
+/// P-521) is used whole, a 66-byte one is shifted right by 7.
+priv fn Curve.digest(c: Curve, digest: [u8]) -> [u64; 18] requires c.p.len >= 1 && c.p.len <= 18 {
+    let d = from_be(digest)
+    let bytes_bits = digest.len * 8
+    if bytes_bits > c.bits { d = shr_bits(d, bytes_bits - c.bits) }
+    reduce_into_order(c.n, d)
+}
+
+/// a >> sh, 0 < sh < 32, on 32-bit limbs.
+priv fn shr_bits(a: [u64; 18], sh: u64) -> [u64; 18] requires sh >= 1 && sh < 32 {
+    let out = zero()
+    for i in 0..17u64 {
+        out[i] = (a[i] >> sh | a[i + 1] << (32 - sh)) & 0xffffffff
+    }
+    out[17] = (a[17] >> sh) & 0xffffffff
+    out
+}
+
 /// r || s. `nonce` must be secret, uniform and never used for another message; nothing comes back if it
-/// is not in range. `digest` is c.bytes bytes and is reduced modulo the order, as ECDSA requires.
+/// is not in range. `digest` is at most c.bytes bytes, and is truncated to the order as ECDSA does.
 priv fn Curve.sign(c: Curve, scalar: [u8], digest: [u8], nonce: [u8]) -> Option<Vec<u8>>
     requires c.bytes <= 72 && c.p.len >= 1 && c.p.len <= 18 && c.n.len >= 1 && c.n.len <= 18 {
-    if digest.len != c.bytes { return .None }
+    if digest.len > c.bytes { return .None }
+    // Only a curve whose order is not a whole number of bytes (P-521) takes a shorter digest.
+    if digest.len < c.bytes && c.bits % 8 == 0 { return .None }
     let .Some(d) = c.scalar(scalar) else { return .None }
     defer std.mem.volatile_zero_slice(mut d[0..18])
     let .Some(k) = c.scalar(nonce) else { return .None }
@@ -195,7 +219,7 @@ priv fn Curve.sign(c: Curve, scalar: [u8], digest: [u8], nonce: [u8]) -> Option<
     let n = c.n
     // x < p < 2 n and the digest is reduced fully, so one subtraction reduces x.
     let r = reduce_once(n, x, 0)
-    let z = reduce_into_order(n, from_be(digest))
+    let z = c.digest(digest)
     let sum = add(n, into(n, z), mul(n, into(n, r), into(n, d)))
     let s = out_of(n, mul(n, invert(n, into(n, k)), sum))
     if is_zero(r) == 1 || is_zero(s) == 1 { return .None }
@@ -207,13 +231,14 @@ priv fn Curve.sign(c: Curve, scalar: [u8], digest: [u8], nonce: [u8]) -> Option<
 
 priv fn Curve.verify(c: Curve, public: [u8], digest: [u8], rs: [u8]) -> bool
     requires c.bytes <= 72 && c.p.len >= 1 && c.p.len <= 18 && c.n.len >= 1 && c.n.len <= 18 {
-    if digest.len != c.bytes || rs.len != 2 * c.bytes { return false }
+    if digest.len > c.bytes || rs.len != 2 * c.bytes { return false }
+    if digest.len < c.bytes && c.bits % 8 == 0 { return false }
     let .Some(q) = c.parse(public) else { return false }
     let .Some(r) = c.scalar(rs[0..c.bytes]) else { return false }
     let .Some(s) = c.scalar(rs[c.bytes..rs.len]) else { return false }
     let n = c.n
     let w = invert(n, into(n, s))
-    let z = reduce_into_order(n, from_be(digest))
+    let z = c.digest(digest)
     let u1 = out_of(n, mul(n, into(n, z), w))
     let u2 = out_of(n, mul(n, into(n, r), w))
     let sum = c.add(c.times(u1, c.generator()), c.times(u2, q))
