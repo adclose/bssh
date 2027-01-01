@@ -108,6 +108,7 @@ pub fn Sha256.update(mut s: Sha256, data: [u8]) {
         s.pending.push(x)
         if s.pending.len() == BLOCK256 {
             compress256(mut s.h, s.pending.view_of())
+            std.mem.volatile_zero(mut s.pending)
             s.pending.clear()
         }
     }
@@ -134,6 +135,7 @@ pub fn Sha256.finish(move s: Sha256) -> Vec<u8> {
     if s.pending.len() > BLOCK256 - 8 {
         s.pending.resize_u8(BLOCK256, 0u8)
         compress256(mut s.h, s.pending.view_of())
+        std.mem.volatile_zero(mut s.pending)
         s.pending.clear()
     }
     s.pending.resize_u8(BLOCK256 - 8, 0u8)
