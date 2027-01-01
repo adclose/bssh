@@ -75,7 +75,9 @@ sh ci/compare/run.sh            # compares bssl with this machine's OpenSSL (3.5
 
 ## Classical algorithms
 
-Off by default. Every function that takes no `sshkey.Algorithms` is post-quantum only. To allow the rest:
+Off by default: the key, transport and server APIs are post-quantum only unless given an
+`sshkey.Algorithms` that says otherwise. The low-level `sshkey.crypto_*` functions and the `bssl`
+packages are primitives and are not gated. To allow the rest:
 
 ```
 let allowed = sshkey.Algorithms { classical: true }
