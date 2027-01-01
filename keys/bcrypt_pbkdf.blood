@@ -323,6 +323,8 @@ priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) needs {
 
     let block: [u8; 32] = [0u8; 32]
     let tmp: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut block[0..32])
+    defer std.mem.volatile_zero(mut tmp[0..32])
 
     loop (count: u64 = 1, left: u64 = size) {
         if left == 0 { break }
@@ -349,7 +351,4 @@ priv fn bcrypt_pbkdf(pass: [u8], salt: [u8], rounds: u32, mut key: [u8]) needs {
         }
         continue(count + 1, left - done)
     }
-
-    std.mem.volatile_zero(mut block[0..32])
-    std.mem.volatile_zero(mut tmp[0..32])
 }

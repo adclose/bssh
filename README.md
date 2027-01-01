@@ -94,10 +94,12 @@ not replace review by a person.
 
 All of these checks must pass before a merge into `main`; only an administrator can override them.
 A passing review check means the review ran, not that it found nothing.
-The reviews are skipped for forks and drafts, which GitHub counts as passing, so `AI reviews apply` fails for
-them: a pull request from a fork needs review by hand and an administrator's override.
+The reviews are skipped for forks, which GitHub counts as passing: review a pull request from a
+fork by hand. (`review-gate.yml` was meant to fail those, but GitHub does not run it: public
+repositories block `pull_request_target` by default.)
 Documentation-only changes get no security review. The tests allowed to fail under FIPS are read
-from the base branch.
+from the base branch; the script that reads them and the tests are the pull request's own, so
+changes to them need reading.
 
 `FIPS verification` also runs daily. It checks that certificate #5586 is still Active on NIST's site
 and that its security policy names the version built here, then builds that version as the policy
