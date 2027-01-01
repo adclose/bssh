@@ -160,11 +160,11 @@ for (const [name, curve, n, N] of [['p256', 'prime256v1', 32, N256], ['p384', 's
 }
 `
 }
-for (const [name, hash, curve, crv, n, N] of [['p256', 'sha256', 'prime256v1', 'P-256', 32, N256], ['p384', 'sha384', 'secp384r1', 'P-384', 48, N384], ['p521', 'sha512', 'secp521r1', 'P-521', 66, N521]]) {
+for (const [name, hash, curve, crv, n, N, bits] of [['p256', 'sha256', 'prime256v1', 'P-256', 32, N256, 256], ['p384', 'sha384', 'secp384r1', 'P-384', 48, N384, 384], ['p521', 'sha512', 'secp521r1', 'P-521', 66, N521, 521]]) {
   const d = msg(n, 7, 1)
-  const rawDigest = c.createHash(hash).update('sample').digest()
-  // P-521's order is 66 bytes but SHA-512 is 64: pad to the order length, as ECDSA truncation leaves it.
-  const digest = n > rawDigest.length ? Buffer.concat([Buffer.alloc(n - rawDigest.length), rawDigest]) : rawDigest
+  // The digest is the raw hash (SHA-512 is 64 bytes for P-521); no caller padding. ECDSA uses its
+  // leftmost `bits` bits, which only P-521 (66 bytes = 528 > 521) ever needs to truncate.
+  const digest = c.createHash(hash).update('sample').digest()
   // The nonce must be a scalar in [1, n - 1]; P-521's order is only just over 2^520, so a pattern
   // that begins with 0x11 is out of range there. Start small for it, keep the old one elsewhere.
   const kp = n === 66 ? 1 : 5
@@ -177,9 +177,25 @@ for (const [name, hash, curve, crv, n, N] of [['p256', 'sha256', 'prime256v1', '
   const ours = Buffer.concat([be(r, n), be(s, n)])
   const priv = c.createPrivateKey({ key: { kty: 'EC', crv, d: d.toString('base64url'), x: q.getPublicKey().subarray(1, n + 1).toString('base64url'), y: q.getPublicKey().subarray(n + 1).toString('base64url') }, format: 'jwk' })
   if (!c.verify(hash, Buffer.from('sample'), { key: c.createPublicKey(priv), dsaEncoding: 'ieee-p1363' }, ours)) throw new Error('OpenSSL refuses the vector')
-  const bigS = inv(num(k) % N, N) * mod((num(Buffer.alloc(n, 255)) % N) + r * num(d), N) % N
+  // A digest past the order is truncated to `bits`, not reduced wholesale.
+  const bigN = num(Buffer.alloc(n, 255))
+  const bigTrunc = n * 8 > bits ? bigN >> BigInt(n * 8 - bits) : bigN
+  const bigS = inv(num(k) % N, N) * mod((bigTrunc % N) + r * num(d), N) % N
   const bigSig = Buffer.concat([be(r, n), be(bigS, n)])
   const theirs = c.sign(hash, Buffer.from('sample'), { key: priv, dsaEncoding: 'ieee-p1363' })
+  // A 66-byte digest with the top 7 bits (above the 521-bit order) set is truncated, not reduced.
+  let truncLine = ''
+  if (name === 'p521') {
+    const top = Buffer.alloc(66)
+    top[0] = 0xff
+    for (let i = 1; i < 66; i++) top[i] = (i * 3 + 7) & 255
+    const topTrunc = num(top) >> 7n
+    const topS = inv(num(k) % N, N) * mod((topTrunc % N) + r * num(d), N) % N
+    truncLine = `
+    // Top bits set above the order: the digest is truncated to the leftmost 521 bits.
+    assert hex(p521_sign(message(66, 7, 1).view_of(), bytes("${hx(top)}").view_of(), message(66, 1, 1).view_of())) == "${hx(Buffer.concat([be(r, 66), be(topS, 66)]))}"
+`
+  }
   t += `
 test "${name} ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let public = bytes("${hx(q.getPublicKey())}")
@@ -198,7 +214,7 @@ test "${name} ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" 
     assert ${name}_sign(message(${n}, 7, 1).view_of(), digest.view_of(), message(${n}, 0, 0).view_of()) is .None
     let order = bytes("${hx(be(N, n))}")
     assert ${name}_sign(message(${n}, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
-    assert ${name}_sign(message(${n}, 7, 1).view_of(), message(${n - 1}, 1, 1).view_of(), message(${n}, ${kp}, ${koff}).view_of()) is .None
+    assert ${name}_sign(message(${n}, 7, 1).view_of(), message(${n + 1}, 1, 1).view_of(), message(${n}, ${kp}, ${koff}).view_of()) is .None
     // r, then s, set to zero and to the order.
     for from in [0u64, ${n}] {
         for fill in [false, true] {
@@ -208,7 +224,7 @@ test "${name} ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" 
         }
     }
     assert !${name}_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..${2 * n - 1}])
-    assert !${name}_verify(public.view_of(), digest.view_of()[0..${n - 1}], theirs.view_of())
+    assert !${name}_verify(public.view_of(), message(${n - 1}, 1, 1).view_of(), theirs.view_of())
     assert ${name}_on_curve(public.view_of())
     assert !${name}_on_curve(public.view_of()[0..${2 * n}])
     let off = public.clone()
@@ -227,10 +243,10 @@ test "${name} ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" 
         assert ${name}_sign(bad.view_of(), digest.view_of(), message(${n}, ${kp}, ${koff}).view_of()) is .None
         assert ${name}_shared(bad.view_of(), public.view_of()) is .None
     }
-    // A digest past the order is reduced, not refused.
+    // A digest past the order is truncated to it, not refused.
     let big = bytes("${'ff'.repeat(n)}")
     assert hex(${name}_sign(message(${n}, 7, 1).view_of(), big.view_of(), message(${n}, ${kp}, ${koff}).view_of())) == "${hx(bigSig)}"
-}
+${truncLine}}
 `
 }
 fs.writeFileSync(root + 'bssl/ec/ec_tests.blood', t)

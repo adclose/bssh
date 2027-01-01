@@ -178,7 +178,7 @@ test "p256 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let digest = bytes("af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf")
     assert hex(p256_sign(message(32, 7, 1).view_of(), digest.view_of(), message(32, 5, 17).view_of())) == "1e19fcd557068aaf669c6d675025e4a168c9239f970009a967d2d67bcfe213123032d5698f873abb8754c9833f7bab39d5f0e5e5bf9ffd20e377b60125c38370"
     assert p256_verify(public.view_of(), digest.view_of(), bytes("1e19fcd557068aaf669c6d675025e4a168c9239f970009a967d2d67bcfe213123032d5698f873abb8754c9833f7bab39d5f0e5e5bf9ffd20e377b60125c38370").view_of())
-    let theirs = bytes("1cdec4a1bd4372290dde1562c4aea2c1359140aa2904747a72d3da3f0cd386aa9f5f621355ea478a1fdfb93685abf4583478a952dd2bcd07d7681573908e9847")
+    let theirs = bytes("82bfe22ea6161979c45fc0bd0e915d7345612454f6f70b13ae6653e36ff9a4ec0df66ffa3795a2a1a2eea896b68f296cddd30b10ea827606b432dee02aea8b3a")
     assert p256_verify(public.view_of(), digest.view_of(), theirs.view_of())
     for at in [0u64, 31, 32, 63] {
         let bad = theirs.clone()
@@ -190,7 +190,7 @@ test "p256 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     assert p256_sign(message(32, 7, 1).view_of(), digest.view_of(), message(32, 0, 0).view_of()) is .None
     let order = bytes("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
     assert p256_sign(message(32, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
-    assert p256_sign(message(32, 7, 1).view_of(), message(31, 1, 1).view_of(), message(32, 5, 17).view_of()) is .None
+    assert p256_sign(message(32, 7, 1).view_of(), message(33, 1, 1).view_of(), message(32, 5, 17).view_of()) is .None
     // r, then s, set to zero and to the order.
     for from in [0u64, 32] {
         for fill in [false, true] {
@@ -200,7 +200,7 @@ test "p256 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
         }
     }
     assert !p256_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..63])
-    assert !p256_verify(public.view_of(), digest.view_of()[0..31], theirs.view_of())
+    assert !p256_verify(public.view_of(), message(31, 1, 1).view_of(), theirs.view_of())
     assert p256_on_curve(public.view_of())
     assert !p256_on_curve(public.view_of()[0..64])
     let off = public.clone()
@@ -219,7 +219,7 @@ test "p256 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
         assert p256_sign(bad.view_of(), digest.view_of(), message(32, 5, 17).view_of()) is .None
         assert p256_shared(bad.view_of(), public.view_of()) is .None
     }
-    // A digest past the order is reduced, not refused.
+    // A digest past the order is truncated to it, not refused.
     let big = bytes("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
     assert hex(p256_sign(message(32, 7, 1).view_of(), big.view_of(), message(32, 5, 17).view_of())) == "1e19fcd557068aaf669c6d675025e4a168c9239f970009a967d2d67bcfe2131271d5555a6b191ae2f6df261876b6c645e418d0f14f0ddd2eb6646cd815867de3"
 }
@@ -229,7 +229,7 @@ test "p384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let digest = bytes("9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe")
     assert hex(p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 5, 17).view_of())) == "0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e3827d58b77f2d8c4a92bffadc82b19ec3066cf24707bfd4207b1e911468c1f257bf3faae97a79bd21b24ee7b653cfaf1e111"
     assert p384_verify(public.view_of(), digest.view_of(), bytes("0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e3827d58b77f2d8c4a92bffadc82b19ec3066cf24707bfd4207b1e911468c1f257bf3faae97a79bd21b24ee7b653cfaf1e111").view_of())
-    let theirs = bytes("4daa27aa8d420b3805f8bc882bddcc4867c6f3c38b22a974c3afa290c262d4e86d058ccc067eb3d4d6ce08842139245844679e7d6fe006c2e27262ea0a30fbcbf18b2b03e89c5289cc011bda06228e7f681e46f5a9d4f89e98ef19eda2f7838d")
+    let theirs = bytes("fbe8dba6d5016d8694221ee9ba53c68266936d88e1afccf60a15f29cc119bdabf9a62b7c0f4b3e605005214d2edd2adffc4e0ee2fc4c9a89b1c17ab2be9a0b1c397cdc9d5090c5091388611fe3d1bae28ddf6b238e6bbc7fbcb64a8d301bd143")
     assert p384_verify(public.view_of(), digest.view_of(), theirs.view_of())
     for at in [0u64, 47, 48, 95] {
         let bad = theirs.clone()
@@ -241,7 +241,7 @@ test "p384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), message(48, 0, 0).view_of()) is .None
     let order = bytes("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")
     assert p384_sign(message(48, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
-    assert p384_sign(message(48, 7, 1).view_of(), message(47, 1, 1).view_of(), message(48, 5, 17).view_of()) is .None
+    assert p384_sign(message(48, 7, 1).view_of(), message(49, 1, 1).view_of(), message(48, 5, 17).view_of()) is .None
     // r, then s, set to zero and to the order.
     for from in [0u64, 48] {
         for fill in [false, true] {
@@ -251,7 +251,7 @@ test "p384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
         }
     }
     assert !p384_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..95])
-    assert !p384_verify(public.view_of(), digest.view_of()[0..47], theirs.view_of())
+    assert !p384_verify(public.view_of(), message(47, 1, 1).view_of(), theirs.view_of())
     assert p384_on_curve(public.view_of())
     assert !p384_on_curve(public.view_of()[0..96])
     let off = public.clone()
@@ -270,17 +270,17 @@ test "p384 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
         assert p384_sign(bad.view_of(), digest.view_of(), message(48, 5, 17).view_of()) is .None
         assert p384_shared(bad.view_of(), public.view_of()) is .None
     }
-    // A digest past the order is reduced, not refused.
+    // A digest past the order is truncated to it, not refused.
     let big = bytes("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
     assert hex(p384_sign(message(48, 7, 1).view_of(), big.view_of(), message(48, 5, 17).view_of())) == "0393f4624fe184ddcca0d49ab3f99537ac004c16836cbfe0fa125977f61757a31f356eb69dedeb3b9c854aa35c7e382717066e38f6afe07ac3e447fbca53e4e286e1e1873b592364c9f3a0e3075792fffa70b63956963d72c73dd8ba770aabcc"
 }
 
 test "p521 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     let public = bytes("0401a336ec34e4abf6d778d3645a07c623a5091d1975461ddbe3d748eb5dee8b0d56e2fce456dec8c17e04dd1f4938b13a02b098205763c487697d6efd2f2acf6438e001de976028e204cec94f537e87b47cb1c174ee0a16d4c9879e01666a65e6cfd875d539f2c177dc449e000ec354c90856edd347348b810770b6a792c7b616d47fd6fb")
-    let digest = bytes("000039a5e04aaff7455d9850c605364f514c11324ce64016960d23d5dc57d3ffd8f49a739468ab8049bf18eef820cdb1ad6c9015f838556bc7fad4138b23fdf986c7")
+    let digest = bytes("39a5e04aaff7455d9850c605364f514c11324ce64016960d23d5dc57d3ffd8f49a739468ab8049bf18eef820cdb1ad6c9015f838556bc7fad4138b23fdf986c7")
     assert hex(p521_sign(message(66, 7, 1).view_of(), digest.view_of(), message(66, 1, 1).view_of())) == "000366c8c3b22dfb87d0922163cd4b53cd43a24a29f79292fa4ef1288d69ed139a7fc0552120ea1bdb4f88ca0da4eb91de9b077018d5885dbff0e91a66639a9b72a5011c82899e2270d6fe5ee0d98e3bc6313c8891a168dc20161b0f1738f57faf57c4ce153fcada28f1d7624b918494661ee87a111d52ed1e5432a6645a049e8d616489"
     assert p521_verify(public.view_of(), digest.view_of(), bytes("000366c8c3b22dfb87d0922163cd4b53cd43a24a29f79292fa4ef1288d69ed139a7fc0552120ea1bdb4f88ca0da4eb91de9b077018d5885dbff0e91a66639a9b72a5011c82899e2270d6fe5ee0d98e3bc6313c8891a168dc20161b0f1738f57faf57c4ce153fcada28f1d7624b918494661ee87a111d52ed1e5432a6645a049e8d616489").view_of())
-    let theirs = bytes("003598f446f9e1823ae78dd66199981eaf30cf6c691b64e8b80d82bb94182750070ca9d3df4f4bf717f90461e194d8b783b8a66522359a053cbd929d28bf2dcb8a14016dca308b773143a6d2d53846809149d22587cdfd6d649b72c183f1fa4258bd5c192127b3c6ced4af2b2db92b6c0af37d70b739e2d898745bd4b1863c4506bef205")
+    let theirs = bytes("012016768b5ffbd7c3d363ea9dfebb7a6ca084cfb6303e8383a9a4e53a590260c16f983298b24127663044d51cc0261df16f26dea7ba7bb9a6f7212708ed533b7fad014086fea2faa8d7e7cd7f147d7c3b94fa6e60c487b1c250fb7255f915f0ad2d9209a05337103b0591de4718bdfd5534693cef7c2692dc0b4110470c83e12c2fba99")
     assert p521_verify(public.view_of(), digest.view_of(), theirs.view_of())
     for at in [0u64, 65, 66, 131] {
         let bad = theirs.clone()
@@ -292,7 +292,7 @@ test "p521 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
     assert p521_sign(message(66, 7, 1).view_of(), digest.view_of(), message(66, 0, 0).view_of()) is .None
     let order = bytes("01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409")
     assert p521_sign(message(66, 7, 1).view_of(), digest.view_of(), order.view_of()) is .None
-    assert p521_sign(message(66, 7, 1).view_of(), message(65, 1, 1).view_of(), message(66, 1, 1).view_of()) is .None
+    assert p521_sign(message(66, 7, 1).view_of(), message(67, 1, 1).view_of(), message(66, 1, 1).view_of()) is .None
     // r, then s, set to zero and to the order.
     for from in [0u64, 66] {
         for fill in [false, true] {
@@ -302,7 +302,7 @@ test "p521 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
         }
     }
     assert !p521_verify(public.view_of(), digest.view_of(), theirs.view_of()[0..131])
-    assert !p521_verify(public.view_of(), digest.view_of()[0..65], theirs.view_of())
+    assert !p521_verify(public.view_of(), message(65, 1, 1).view_of(), theirs.view_of())
     assert p521_on_curve(public.view_of())
     assert !p521_on_curve(public.view_of()[0..132])
     let off = public.clone()
@@ -321,7 +321,10 @@ test "p521 ECDSA signs for a chosen nonce and verifies OpenSSL's signatures" {
         assert p521_sign(bad.view_of(), digest.view_of(), message(66, 1, 1).view_of()) is .None
         assert p521_shared(bad.view_of(), public.view_of()) is .None
     }
-    // A digest past the order is reduced, not refused.
+    // A digest past the order is truncated to it, not refused.
     let big = bytes("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
-    assert hex(p521_sign(message(66, 7, 1).view_of(), big.view_of(), message(66, 1, 1).view_of())) == "000366c8c3b22dfb87d0922163cd4b53cd43a24a29f79292fa4ef1288d69ed139a7fc0552120ea1bdb4f88ca0da4eb91de9b077018d5885dbff0e91a66639a9b72a501b6d169298d59b8588170a6fdb6f1583bdb24eaf7ab281bb4c139e0603528a68a102a92b7bcdb6597fce01de2eb6f6c03b7005356baa08abaf50d739d8cc2f459b6"
+    assert hex(p521_sign(message(66, 7, 1).view_of(), big.view_of(), message(66, 1, 1).view_of())) == "000366c8c3b22dfb87d0922163cd4b53cd43a24a29f79292fa4ef1288d69ed139a7fc0552120ea1bdb4f88ca0da4eb91de9b077018d5885dbff0e91a66639a9b72a500f841bdc7196316c62117916adfd12e7dc39a076ac492fa0bf6fd5df1ee5ad7eaad0e08db8ed4cfa049c8133f873670eaf8ceca21750ea089a994532bd03579aa1c"
+
+    // Top bits set above the order: the digest is truncated to the leftmost 521 bits.
+    assert hex(p521_sign(message(66, 7, 1).view_of(), bytes("ff0a0d101316191c1f2225282b2e3134373a3d404346494c4f5255585b5e6164676a6d707376797c7f8285888b8e9194979a9da0a3a6a9acafb2b5b8bbbec1c4c7ca").view_of(), message(66, 1, 1).view_of())) == "000366c8c3b22dfb87d0922163cd4b53cd43a24a29f79292fa4ef1288d69ed139a7fc0552120ea1bdb4f88ca0da4eb91de9b077018d5885dbff0e91a66639a9b72a50032befe7ad0deb24c96144f9e7bcd387fbe0fd049050e56c84baf35109e2980420191a3232058e4525463d445557ac208e0fec19b8410f234b750e778adb171e504"
 }
