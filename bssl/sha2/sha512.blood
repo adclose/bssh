@@ -127,6 +127,7 @@ pub fn Sha512.update(mut s: Sha512, data: [u8]) {
         s.pending.push(x)
         if s.pending.len() == BLOCK512 {
             compress512(mut s.h, s.pending.view_of())
+            std.mem.volatile_zero(mut s.pending)
             s.pending.clear()
         }
     }
@@ -154,6 +155,7 @@ pub fn Sha512.finish(move s: Sha512) -> Vec<u8> {
     if s.pending.len() > BLOCK512 - 16 {
         s.pending.resize_u8(BLOCK512, 0u8)
         compress512(mut s.h, s.pending.view_of())
+        std.mem.volatile_zero(mut s.pending)
         s.pending.clear()
     }
     s.pending.resize_u8(BLOCK512 - 16, 0u8)
