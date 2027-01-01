@@ -1,0 +1,25 @@
+// Expected keys were produced by the C this replaces: OpenSSH's bcrypt_pbkdf.c over OpenSSL's SHA-512.
+
+namespace sshkey
+
+priv fn derived_hex(pass: Vec<u8>, salt: Vec<u8>, rounds: u32, n: u64) -> str fails { KeyErr } {
+    let key: Vec<u8> = Vec.filled(n, 0u8)
+    bcrypt_pbkdf(pass.view_of(), salt.view_of(), rounds, mut key)?
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in key.view_of() {
+        std.text.push(mut out, digits[(x >> 4).to_u64()..(x >> 4).to_u64() + 1])
+        std.text.push(mut out, digits[(x & 15u8).to_u64()..(x & 15u8).to_u64() + 1])
+    }
+    out
+}
+
+test "bcrypt_pbkdf gives the keys the C gave" {
+    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 4u32, 32)? == "5bbf0cc293587f1c3635555c27796598d47e579071bf427e9d8fbe842aba34d9"
+    assert derived_hex(std.bytes.of_str("password"), [0u8], 4u32, 16)? == "c12b566235eee04c212598970a579a67"
+    assert derived_hex([0u8], std.bytes.of_str("salt"), 4u32, 16)? == "6051be18c2f4f82cbf0efee5471b4bb9"
+    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 1u32, 1)? == "7a"
+    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 2u32, 44)? == "7578cf09f03644188b58dd336812168396e59d5dc35b5af7c6c3c90f520caf33dadc94033068763458bbc95f"
+    assert derived_hex(std.bytes.of_str("password"), std.bytes.of_str("salt"), 3u32, 48)? == "cc1db52f08dc020975ff3593a9dd6287f5d391edd43aa725eeb6a0d58f11e1c65ea1e012b69180504494b159a7c8b2c5"
+    assert derived_hex(std.bytes.of_str("correct horse battery staple"), std.bytes.of_str("0123456789abcdef"), 2u32, 100)? == "4326570b18452b62c8519b193f24d460c1e8c60d0e37467e9b7b138b1d5822cf4df880d0ec67caa9663bc3d82ffa2f6ebeaebc69340d2353dea4edc2142cb5782cd96a6750c91f76a6d7ba709c6f0db16aebb5b715014c15fb80f45d64cf2637ac9a4fe9"
+}

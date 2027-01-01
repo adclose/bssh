@@ -2,10 +2,10 @@ Package {
     name: "sshkey"
     version: "0.7.0"
     caps: []
-    deps: [Dep { name: "bssh" }]
+    deps: [Dep { name: "bssh" }, Dep { name: "bsha2" }]
     ffi: .Some { value: Ffi {
         symbols: ["bssh_*"]
-        macos: Link { c_sources: ["shim.c", "bcrypt_pbkdf.c", "entropy.c"], libs: ["crypto"], ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib"] }
-        linux: Link { c_sources: ["shim.c", "bcrypt_pbkdf.c", "entropy.c"], libs: ["crypto"] }
+        macos: Link { c_sources: ["shim.c", "entropy.c"], libs: ["crypto"], ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib"] }
+        linux: Link { c_sources: ["shim.c", "entropy.c"], libs: ["crypto"] }
     } }
 }

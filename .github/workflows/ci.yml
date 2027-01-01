@@ -39,6 +39,8 @@ jobs:
       - run: blood test
       - run: blood check
       - run: blood lint
+      - name: Only Blood in the product
+        run: sh ci/blood-only.sh
       - run: sh keys/check-abi.sh /usr/include
 
   macos:
