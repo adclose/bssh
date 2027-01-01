@@ -67,6 +67,9 @@ for (const bits of [2048, 3072, 4096]) {
   // A signature equal to the modulus (>= n) and one of the wrong width.
   const sigN = Buffer.from(n, 'hex')
   const sigLong = Buffer.concat([theirs.shortsha256, Buffer.alloc(1, 1)])
+  // Deterministic "random" bytes for the blinding() test.
+  const randomBytes = Buffer.alloc(2 * k)
+  for (let i = 0; i < 2 * k; i++) randomBytes[i] = (i * 7 + 3) & 255
   t += `test "RSA-${bits} sign and verify match OpenSSL" {
     let .Some(k) = Key.new(bytes("${n}"), bytes("${e}"), bytes("${d}")) else { assert false; return }
     let sample = std.bytes.of_str("sample")
@@ -95,6 +98,13 @@ for (const bits of [2048, 3072, 4096]) {
     let .Some(pubk) = Key.new_public(bytes("${n}"), bytes("${e}")) else { assert false; return }
     assert verify_sha256(pubk, sample, bytes("${hx(theirs.shortsha256)}").view_of())
     assert sign_sha256(pubk, sample, byte_one().view_of(), byte_one().view_of()) is .None
+    // blinding() turns caller-supplied random bytes into a valid r, r_inv pair.
+    let random = bytes("${hx(randomBytes)}")
+    let .Some((br, br_inv)) = blinding(k, random.view_of()) else { assert false; return }
+    let .Some(prod) = mod_mul(bytes("${n}").view_of(), br.view_of(), br_inv.view_of()) else { assert false; return }
+    assert is_one_bytes(prod.view_of())
+    assert hex(sign_sha256(k, sample, br.view_of(), br_inv.view_of())) == "${hx(theirs.shortsha256)}"
+    assert blinding(k, bytes("01")) is .None
 }
 `
   // One validation block, on the 2048-bit key only.

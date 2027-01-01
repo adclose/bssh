@@ -243,3 +243,97 @@ priv fn mod_pow(n_bytes: [u8], base: [u8], exp: [u8], secret: bool) -> Option<Ve
     push_be(mut bytes, out, k)
     .Some(bytes)
 }
+
+/// t mod n, for t below 2^(8·bytes) (a value the caller reduced no further). t is public or random.
+priv fn reduce_mod(n_bytes: [u8], t: [u64; 128]) -> Option<[u64; 128]> {
+    let .Some(m) = Modulus.new(n_bytes) else { return .None }
+    let r = t
+    while below(r, m.n) == 0 { r = reduce_once(m, r, 0) }
+    .Some(r)
+}
+
+/// a + b as raw limbs, with the carry past the last limb.
+priv fn plain_add(a: [u64; 128], b: [u64; 128]) -> ([u64; 128], u64) {
+    let out = zero()
+    let carry = 0u64
+    for i in 0..MAX_LIMBS {
+        let x = a[i] + b[i] + carry
+        out[i] = x & LOW
+        carry = x >> 32
+    }
+    (out, carry)
+}
+
+/// a >> 1, on 32-bit limbs.
+priv fn shr1(a: [u64; 128]) -> [u64; 128] {
+    let out = zero()
+    for i in 0..MAX_LIMBS {
+        let v = a[i] >> 1
+        if i + 1 < MAX_LIMBS { v = v | ((a[i + 1] & 1) << 31) }
+        out[i] = v & LOW
+    }
+    out
+}
+
+priv fn is_even(a: [u64; 128]) -> bool { (a[0] & 1) == 0 }
+
+priv fn is_one(a: [u64; 128]) -> bool {
+    if a[0] != 1 { return false }
+    for i in 1..MAX_LIMBS { if a[i] != 0 { return false } }
+    true
+}
+
+/// (x + m) / 2 for odd x < m; the result is below m. m is the modulus (odd).
+priv fn addm_half(m: Modulus, x: [u64; 128]) -> [u64; 128] requires m.len >= 1 && m.len <= MAX_LIMBS {
+    let (s, carry) = plain_add(x, m.n)
+    let out = shr1(s)
+    if carry == 1 { out[m.len - 1] = out[m.len - 1] | 0x80000000 }
+    out
+}
+
+/// a^-1 mod n by binary extended GCD, for a coprime to n. It is variable-time, so it is only called
+/// on a value that is random (the blinding product r·u), which reveals nothing about r.
+priv fn mod_inv(m: Modulus, a: [u64; 128]) -> Option<[u64; 128]> requires m.len >= 1 && m.len <= MAX_LIMBS {
+    if is_zero(a) == 1 { return .None }
+    let u = a
+    let v = m.n
+    let x1 = plain_one()
+    let x2 = zero()
+    let guard = 0u64
+    while !is_one(u) {
+        guard = guard + 1
+        if guard > 20000 { return .None }
+        if is_zero(u) == 1 { return .None }
+        while is_even(u) {
+            u = shr1(u)
+            x1 = if is_even(x1) { shr1(x1) } else { addm_half(m, x1) }
+        }
+        while is_even(v) {
+            v = shr1(v)
+            x2 = if is_even(x2) { shr1(x2) } else { addm_half(m, x2) }
+        }
+        // Halving u can reach 1; stop before the subtraction would turn it to 0.
+        if is_one(u) { break }
+        if below(u, v) == 0 {
+            u = sub(m, u, v)
+            x1 = sub(m, x1, x2)
+        } else {
+            v = sub(m, v, u)
+            x2 = sub(m, x2, x1)
+        }
+    }
+    .Some(x1)
+}
+
+/// a^-1 mod n as bytes, for a below n. See `mod_inv` for its timing properties.
+priv fn mod_inv_bytes(n_bytes: [u8], a: [u8]) -> Option<Vec<u8>> {
+    let .Some(m) = Modulus.new(n_bytes) else { return .None }
+    let k = n_bytes.len
+    if a.len > k { return .None }
+    let ab = from_be(a)
+    if below(ab, m.n) == 0 { return .None }
+    let .Some(inv) = mod_inv(m, ab) else { return .None }
+    let bytes: Vec<u8> = []
+    push_be(mut bytes, inv, k)
+    .Some(bytes)
+}

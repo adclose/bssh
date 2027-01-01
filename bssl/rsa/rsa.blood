@@ -12,9 +12,9 @@ namespace brsa
 /// exponent, absent for a public-only key. `n` is 2048 to 4096 bits (256 to 512 bytes), odd, most
 /// significant byte set; `e` is odd, at least 3, at most 8 bytes.
 pub struct Key {
-    n: Vec<u8>,
-    e: Vec<u8>,
-    d: Option<Vec<u8>>,
+    priv n: Vec<u8>,
+    priv e: Vec<u8>,
+    priv d: Option<Vec<u8>>,
 }
 
 /// A key that can sign. Returns nothing unless the components pass the checks above and `d` is no
@@ -30,9 +30,36 @@ pub fn Key.new_public(n: [u8], e: [u8]) -> Option<Key> {
     .Some(Key { n: copy_bytes(n), e: copy_bytes(e), d: .None })
 }
 
+/// A blinding factor `r` and its inverse mod n, made from `random` bytes the caller supplies (at
+/// least 2·len(n) of them). The pair keeps the private exponent's side channels quiet: r is the first
+/// half of `random` reduced mod n, and r^-1 is the inverse of the further-randomised product r·u for a
+/// second random u, so the variable-time inverse reveals nothing about r. Callers must keep `random`
+/// secret; nothing here can refuse a non-coprime draw except by returning None.
+pub fn blinding(k: Key, random: [u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if k.d is .None { return .None }
+    let n_len = k.n.len()
+    if random.len < 2 * n_len { return .None }
+    let .Some(rb) = reduce_mod(k.n.view_of(), from_be(random[0..n_len])) else { return .None }
+    if is_zero(rb) == 1 { return .None }
+    let r = bytes_of(rb, n_len)
+    let .Some(ub) = reduce_mod(k.n.view_of(), from_be(random[n_len..2 * n_len])) else { return .None }
+    if is_zero(ub) == 1 { return .None }
+    let u = bytes_of(ub, n_len)
+    let .Some(t) = mod_mul(k.n.view_of(), r.view_of(), u.view_of()) else { return .None }
+    let .Some(t_inv) = mod_inv_bytes(k.n.view_of(), t.view_of()) else { return .None }
+    let .Some(r_inv) = mod_mul(k.n.view_of(), u.view_of(), t_inv.view_of()) else { return .None }
+    .Some((r, r_inv))
+}
+
+priv fn bytes_of(a: [u64; 128], n: u64) -> Vec<u8> requires n <= 512 {
+    let bytes: Vec<u8> = []
+    push_be(mut bytes, a, n)
+    bytes
+}
+
 priv fn valid(n: [u8], e: [u8]) -> bool {
-    // n: 2048-4096 bits, most significant byte set, odd.
-    if n.len < 256 || n.len > 512 || n[0] == 0u8 || (n[n.len - 1] & 1) == 0 { return false }
+    // n: 2048-4096 bits, top bit set (so a 256-byte n is really 2048 bits, not 2041), odd.
+    if n.len < 256 || n.len > 512 || (n[0] & 0x80) == 0 || (n[n.len - 1] & 1) == 0 { return false }
     // e: odd, at least 3, at most 8 bytes, no leading zero.
     if e.len < 1 || e.len > 8 || e[0] == 0u8 || (e[e.len - 1] & 1) == 0 { return false }
     if e.len == 1 && e[0] < 3 { return false }
@@ -69,7 +96,7 @@ priv fn sign(k: Key, di: [u8; 19], hash: [u8], r: [u8], r_inv: [u8]) -> Option<V
     defer std.mem.volatile_zero(mut em)
     // r and r_inv must really invert each other mod n.
     let .Some(prod) = mod_mul(k.n.view_of(), r, r_inv) else { return .None }
-    if !is_one(prod.view_of()) { return .None }
+    if !is_one_bytes(prod.view_of()) { return .None }
     let .Some(re) = mod_pow(k.n.view_of(), r, k.e.view_of(), false) else { return .None }
     let .Some(blinded) = mod_mul(k.n.view_of(), em.view_of(), re.view_of()) else { return .None }
     defer std.mem.volatile_zero(mut blinded)
@@ -116,7 +143,7 @@ priv fn verify(k: Key, di: [u8; 19], hash: [u8], sig: [u8]) -> bool {
 }
 
 /// Whether `bytes` is the value 1 (all zero but the least significant byte).
-priv fn is_one(bytes: [u8]) -> bool {
+priv fn is_one_bytes(bytes: [u8]) -> bool {
     if bytes.len == 0 { return false }
     for i in 0..bytes.len - 1 { if bytes[i] != 0u8 { return false } }
     bytes[bytes.len - 1] == 1u8
