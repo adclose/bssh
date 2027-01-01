@@ -84,6 +84,8 @@ t += '''test "bad levels and lengths are refused, and changed signatures at ever
     assert (try { public_key(45, message(32, 1, 0).view_of())? }).is_err()
     assert (try { public_key(44, message(31, 1, 0).view_of())? }).is_err()
     assert (try { public_bytes(0)? }).is_err()
+    assert public_bytes(44)? == 1312 && public_bytes(65)? == 1952 && public_bytes(87)? == 2592
+    assert signature_bytes(44)? == 2420 && signature_bytes(65)? == 3309 && signature_bytes(87)? == 4627
     assert (try { signature_bytes(88)? }).is_err()
     let seed = message(32, 1, 2)
     assert (try { sign(44, seed.view_of(), [], [], message(31, 1, 0).view_of())? }).is_err()
@@ -126,6 +128,18 @@ test "changed signatures, wrong lengths and bad hints are refused, not trapped" 
         bad[at] = bad[at] ^ 1u8
         assert !verify(44, public.view_of(), [], text.view_of(), bad.view_of())
     }
+    // A level 44 hint area is 80 index bytes, then four cumulative counts.
+    let decreasing = signature.clone()
+    for i in 2336..2420u64 { decreasing[i] = 0u8 }
+    decreasing[2336] = 1u8
+    decreasing[2337] = 2u8
+    decreasing[2416] = 2u8
+    decreasing[2417] = 1u8
+    assert !verify(44, public.view_of(), [], text.view_of(), decreasing.view_of())
+    let padded = signature.clone()
+    padded[2415] = 7u8
+    assert padded[2419].to_u64() < 80
+    assert !verify(44, public.view_of(), [], text.view_of(), padded.view_of())
     for fill in [0u8, 0xffu8, 80u8] {
         let bad = signature.clone()
         for i in 2336..2420u64 { bad[i] = fill }
