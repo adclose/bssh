@@ -1,0 +1,53 @@
+namespace sshnet
+
+layer Nobody: sshserver.Auth {
+    fn methods(_user: [u8]) -> Vec<Vec<sshserver.Method>> { [[.Password]] }
+    fn public_key(_user: [u8], _blob: [u8]) -> bool { false }
+    fn password(_user: [u8], _password: [u8]) -> bool { false }
+    fn prompt(_user: [u8]) -> str { "" }
+    fn respond(_user: [u8], _answer: [u8]) -> bool { false }
+    fn accept(_user: [u8], _key: [u8], _signature: [u8], _signed: [u8]) -> bool { false }
+    fn session(_user: [u8]) -> sshsftp.Options { sshsftp.Options { home: "/", user: "u" } }
+    fn record(_user: [u8], _method: str, _outcome: sshserver.Outcome) {}
+}
+
+/// Serves one connection from a client that sends `say` and then closes, or stays, silent.
+priv fn run(say: str, close: bool, limits: Limits) -> End needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } fails { sshkey.KeyErr, bssh.SshErr, sshserver.ConnErr, std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move client)
+    let server = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move server)
+    if say.len() > 0 { std.sys.Net.send(client, std.bytes.of_str(say).view_of())? }
+    if close { std.sys.Net.shutdown_write(client)? }
+    let keys: Vec<sshkey.Key> = []
+    keys.push(sshkey.Key.generate(.Mldsa44Ed25519)?)
+    let c = sshserver.Connection.new(move keys)?
+    let end = pump(server, mut c, limits)
+    c.close()
+    end
+}
+
+test "a client that closes, talks nonsense or stalls is let go" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sshkey.Entropy } {
+        provide { Nobody, sshsftp.MemoryStorage(0u32) } {
+            assert run("", true, Limits {})? == .Closed
+            assert run("GET / HTTP/1.1\r\nHost: x\r\n\r\n", false, Limits {})? == .Protocol
+            let started = std.sys.Clock.now()
+            assert run("SSH-2.0-slow\r\n", false, Limits { login_grace: 1 })? == .LoginTimedOut
+            assert std.sys.Clock.now() - started >= 900_000_000u64
+            assert run("", false, Limits { login_grace: 0 })? == .LoginTimedOut
+        }
+    }
+}
+
+test "the gate admits only so many" {
+    let g = Gate.new(2)
+    assert g.enter() && g.enter()
+    assert !g.enter()
+    g.leave()
+    assert g.enter()
+    assert !g.enter()
+}

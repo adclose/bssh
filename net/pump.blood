@@ -1,0 +1,111 @@
+// Runs one `sshserver.Connection` over a socket, with the time limits the server itself cannot
+// keep. New here, not translated.
+
+namespace sshnet
+
+const READ_MAX: u64 = 32768
+
+/// As `LoginGraceTime` and an idle limit, in seconds.
+@derive(Copy)
+pub struct Limits {
+    pub login_grace: u64 = 120,
+    pub idle: u64 = 900,
+}
+
+@derive(Copy, Eq, Show)
+pub enum End {
+    /// The client closed the connection.
+    Closed,
+    LoginTimedOut,
+    Idle,
+    /// A protocol failure or a refused login ended it.
+    Protocol,
+    Network,
+}
+
+
+priv fn send(fd: std.os.Fd, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let sent: Result<(), std.sys.IoError> = try std.sys.Net.send(fd, bytes)
+    sent.is_ok()
+}
+
+/// Sends everything the connection has to say, until `feed([])` adds nothing. A reason to stop, if
+/// there is one.
+priv fn flush(fd: std.os.Fd, mut c: sshserver.Connection) -> Option<End> needs { std.sys.Net, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
+    while true {
+        let out = c.take_output()
+        if out.len() == 0 { break }
+        if !send(fd, out.view_of()) { return .Some(.Network) }
+        if !feed(mut c, []) { return .Some(.Protocol) }
+    }
+    .None
+}
+
+priv fn feed(mut c: sshserver.Connection, data: [u8]) -> bool needs { sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
+    let fed: Result<(), sshserver.ConnErr> = try c.feed(data)
+    fed.is_ok()
+}
+
+/// The next bytes from the peer; none means it closed.
+priv fn receive(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(READ_MAX)
+    let _ = std.sys.Net.recv_upto(fd, mut buf, READ_MAX)?
+    buf
+}
+
+/// Serves `c` on `fd` until either side ends it. The caller owns both and closes them.
+pub fn pump(fd: std.os.Fd, mut c: sshserver.Connection, limits: Limits)
+    -> End needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, sshkey.Entropy, sshserver.Auth, sshsftp.Storage } {
+    let started = std.sys.Clock.now()
+    while true {
+        if flush(fd, mut c) is .Some(end) { return end }
+
+        // Before login the clock runs from the start of the connection, so sending a little at a
+        // time does not hold it open. After login it runs from the last bytes received.
+        let login = c.user().is_none()
+        let wait = if login {
+            let spent = (std.sys.Clock.now() - started) / 1_000_000_000u64
+            if spent >= limits.login_grace { return .LoginTimedOut }
+            limits.login_grace - spent
+        } else {
+            limits.idle
+        }
+
+        // The read runs in its own task, so that it can be cancelled when the time is up.
+        let got: Result<std.bytes.Bytes, std.sys.IoError> = try {
+            try {
+                with_timeout(std.time.seconds(std.num.min(wait, 86400u64).to_i64())) { receive(fd)? }
+            } catch {
+                std.tasks.Timeout { .. } => return if login { .LoginTimedOut } else { .Idle }
+                _ => ?
+            }
+        }
+        let buf = try { got? } catch { std.sys.IoError { .. } => return .Network }
+        if buf.len() == 0 { return .Closed }
+        if !feed(mut c, buf.view_of()) {
+            // Tell the peer why, if it is still listening.
+            let _ = send(fd, c.take_output().view_of())
+            return .Protocol
+        }
+    }
+    .Closed
+}
+
+/// Counts connections, as `MaxStartups` does, so a flood cannot take every resource.
+pub struct Gate {
+    priv open: std.sync.Atomic<u64>,
+    priv most: u64,
+}
+
+pub fn Gate.new(most: u64) -> Gate { Gate { open: std.sync.Atomic.new(0u64), most } }
+
+/// True if there is room; each true must be matched by one `leave`.
+pub fn Gate.enter(g: Gate) -> bool {
+    if g.open.fetch_add(1u64, std.sync.Ordering.AcqRel) < g.most { return true }
+    g.leave()
+    false
+}
+
+pub fn Gate.leave(g: Gate) {
+    let _ = g.open.fetch_add(std.u64.MAX, std.sync.Ordering.AcqRel)
+}
