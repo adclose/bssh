@@ -19,7 +19,8 @@ the issue are done by a person, or with their explicit approval.**
   it is endorsed by that project.
 - Post-quantum by default. A classical algorithm is refused unless the caller passes
   `sshkey.Algorithms { classical: true }`, and every new entry point must keep that default.
-- Cryptography is not translated. OpenSSH calls OpenSSL; so does the port.
+- OpenSSH calls OpenSSL for cryptography; the port calls bssl, a partial translation of it
+  (PORT-OPENSSL.md). Notes below about OpenSSL or FIPS describe releases up to `v0.9.0`.
 - Translate behavior and limits faithfully, in idiomatic Blood. No trap on any input.
 - Port OpenSSH's unit tests along with the code.
 

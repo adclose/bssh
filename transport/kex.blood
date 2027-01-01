@@ -24,7 +24,7 @@ pub fn KexAlg.name(a: KexAlg) -> str {
 const MLKEM_SEED: u64 = 64
 const MLKEM_PK: u64 = 1184
 const MLKEM_CT: u64 = 1088
-/// OpenSSL's private value for X25519MLKEM768.
+/// The hybrid's private value: ML-KEM's decapsulation key, then X25519's scalar.
 const HYBRID_SECRET: u64 = 2432
 
 priv fn KexAlg.ec_point(a: KexAlg) -> u64 {
@@ -103,7 +103,7 @@ priv fn kex_keypair(alg: KexAlg) -> Ephemeral needs { sshkey.Entropy } fails { T
         ec_generate(alg, mut ec_secret, mut public)?
         return Ephemeral { mlkem_seed: [], ec_secret, hybrid: [], public }
     }
-    // One operation for the X25519 hybrid, as the server does.
+    // The X25519 hybrid is one operation on each side.
     if alg == .Mlkem768X25519 {
         let hybrid = zeros(HYBRID_SECRET)
         errdefer std.mem.volatile_zero(mut hybrid)
@@ -138,7 +138,7 @@ priv fn kex_encapsulate(alg: KexAlg, client: [u8]) -> (Vec<u8>, Vec<u8>) needs {
         return (public, classical_secret(ec)?)
     }
     if client.len != MLKEM_PK + alg.ec_point() { fail TransportErr.KexFailed }
-    // One operation for the X25519 hybrid, which a FIPS provider allows where X25519 alone it does not.
+    // The X25519 hybrid is one operation.
     if alg == .Mlkem768X25519 {
         let reply = zeros(MLKEM_CT + 32)
         let both = zeros(64)

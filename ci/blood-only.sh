@@ -1,6 +1,6 @@
 #!/bin/sh
 # All product code is Blood. Other languages are for testing and validation only: ci/, workflows and
-# keys/check-abi.sh. OpenSSL's libcrypto is linked, and called from Blood.
+# keys/check-abi.sh. OpenSSL is used only by ci/compare, to check results against.
 set -eu
 cd "$(dirname "$0")/.."
 
