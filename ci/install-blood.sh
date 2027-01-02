@@ -3,7 +3,7 @@
 # is the script that was read and recorded here. The installer checks the toolchain's own checksum.
 # If this fails because the installer changed, read the new one before updating the sum.
 set -eu
-sum=aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
+sum=cdd8253594d966f67b63d1557c0444bbd19b5d3fd66b6fb05ff68571ceb50c7c
 script=$(mktemp)
 trap 'rm -f "$script"' EXIT
 curl -fsSL --retry 3 -o "$script" https://blood-lang.org/install.sh
