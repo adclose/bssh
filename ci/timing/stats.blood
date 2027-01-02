@@ -34,12 +34,17 @@ pub fn Acc.variance(a: Acc) -> f64 {
 }
 
 /// Welch's t statistic for the difference of means. 0 when either class is empty or both have no
-/// variance and the same mean (so it never divides by zero).
+/// variance and the same mean; ±infinity when both have no variance and their means differ, so a real
+/// difference between two constant sets is not reported as zero. Never divides by zero.
 pub fn welch(a: Acc, b: Acc) -> f64 {
     if a.n == 0 || b.n == 0 { return 0.0 }
     let diff = a.mean() - b.mean()
     let se2 = a.variance() / a.n.to_f64() + b.variance() / b.n.to_f64()
-    if se2 <= 0.0 { return 0.0 }
+    if se2 <= 0.0 {
+        if diff == 0.0 { return 0.0 }
+        if diff > 0.0 { return std.f64.INFINITY }
+        return -std.f64.INFINITY
+    }
     diff / se2.sqrt()
 }
 

@@ -42,6 +42,19 @@ test "Welch's t is zero for identical groups and never divides by zero" {
     assert empty.mean() == 0.0
 }
 
+test "Welch's t is infinite when constant groups differ" {
+    // Both classes have zero variance but different means: the difference is real, not zero.
+    let a = Acc.new()
+    a.add(10)
+    a.add(10)
+    let b = Acc.new()
+    b.add(20)
+    b.add(20)
+    assert welch(a, b) == -std.f64.INFINITY
+    assert welch(b, a) == std.f64.INFINITY
+    assert abs_f64(welch(a, b)) == std.f64.INFINITY
+}
+
 test "a shifted single class gives a large t" {
     let a = Acc.new()
     let b = Acc.new()
