@@ -1,0 +1,315 @@
+// A dudect-style timing comparison for five bssl operations, run as `blood run --release`.
+//
+// For each target it times two classes of secrets: a fixed one (class 0) and one drawn at random from
+// a precomputed pool (class 1), picks the class at random each iteration, and reports Welch's t over
+// the two timing distributions. Inputs are made before timing, so the measurement covers only the
+// operation. A large |t| is a hint to look closer; a small |t| is not proof of constant time. See
+// README.md.
+
+namespace timing
+
+const POOL: u64 = 64
+const WARMUP: u64 = 4
+
+priv struct Report {
+    name: str,
+    n0: u64,
+    n1: u64,
+    mean0: f64,
+    mean1: f64,
+    t: f64,
+}
+
+priv fn report(name: str, a: Acc, b: Acc) -> Report {
+    Report { name: name.clone(), n0: a.n, n1: b.n, mean0: a.mean(), mean1: b.mean(), t: welch(a, b) }
+}
+
+// ---- deterministic random inputs (SplitMix64), made before timing ----
+
+@derive(Copy)
+priv struct Rng {
+    state: u64,
+}
+
+priv fn Rng.new(seed: u64) -> Rng { Rng { state: seed } }
+
+priv fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state.wrapping_add(0x9e3779b97f4a7c15u64)
+    let z = r.state
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111ebu64)
+    z ^ (z >> 31)
+}
+
+priv fn Rng.bytes(mut r: Rng, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while out.len() < n {
+        let z = r.next()
+        let j = 0u64
+        while j < 8 && out.len() < n {
+            out.push((z >> (8 * j)).to_u8())
+            j = j + 1
+        }
+    }
+    out
+}
+
+priv fn append(mut dst: Vec<u8>, src: [u8]) {
+    for x in src { dst.push(x) }
+}
+
+// ---- the five measurements ----
+
+priv fn measure_x25519(samples: u64) -> (Report, u64) {
+    let setup = Rng.new(0x5832353531390001u64)
+    // Index 0 is the fixed secret; the rest are random ones.
+    let pool: Vec<u8> = []
+    append(mut pool, Vec.filled(32, 0x42u8).view_of())
+    for _ in 0..POOL {
+        let v = setup.bytes(32)
+        append(mut pool, v.view_of())
+    }
+    let peer_scalar = Vec.filled(32, 0x17u8)
+    let peer = bec.x25519_public(peer_scalar.view_of()) ?? Vec.filled(32, 0u8)
+    let acc0 = Acc.new()
+    let acc1 = Acc.new()
+    let keep: u64 = 0
+    let choose = Rng.new(0xc1a5500000000001u64)
+    // Warm up both classes.
+    for _ in 0..WARMUP {
+        let a = bec.x25519(pool.view_of()[0..32], peer.view_of())
+        let b = bec.x25519(pool.view_of()[32..64], peer.view_of())
+        if a is .Some(v) { keep = keep ^ v[0].to_u64().black_box() }
+        if b is .Some(v) { keep = keep ^ v[0].to_u64().black_box() }
+    }
+    for _ in 0..samples {
+        let bit = choose.next() & 1
+        let idx = if bit == 0 { 0u64 } else { 1u64 + (choose.next() % POOL) }
+        let off = idx * 32u64
+        let t0 = std.perf.now_ns()
+        let out = bec.x25519(pool.view_of()[off..off + 32], peer.view_of())
+        let t1 = std.perf.now_ns()
+        let dt = t1 - t0
+        if out is .Some(v) { keep = keep ^ v[0].to_u64().black_box() } else { keep = keep ^ 0xffu64.black_box() }
+        if bit == 0 { acc0.add(dt) } else { acc1.add(dt) }
+    }
+    (report("x25519", acc0, acc1), keep)
+}
+
+priv fn measure_p256(samples: u64) -> (Report, u64) {
+    let setup = Rng.new(0x5032353600000001u64)
+    let pool: Vec<u8> = []
+    // Fixed secret: well below the order.
+    let fixed = Vec.filled(32, 0x11u8)
+    append(mut pool, fixed.view_of())
+    for _ in 0..POOL {
+        let r = setup.bytes(32)
+        r[0] = r[0] & 0x7fu8
+        r[31] = r[31] | 1u8
+        append(mut pool, r.view_of())
+    }
+    // Peer point: the generator (public and fixed).
+    let one = Vec.filled(32, 0u8)
+    one[31] = 1u8
+    let peer = bec.p256_public(one.view_of()) ?? Vec.filled(65, 0u8)
+    let acc0 = Acc.new()
+    let acc1 = Acc.new()
+    let keep: u64 = 0
+    let choose = Rng.new(0xc1a5500000000002u64)
+    for _ in 0..WARMUP {
+        let a = bec.p256_shared(pool.view_of()[0..32], peer.view_of())
+        let b = bec.p256_shared(pool.view_of()[32..64], peer.view_of())
+        if a is .Some(v) { keep = keep ^ v[0].to_u64().black_box() }
+        if b is .Some(v) { keep = keep ^ v[0].to_u64().black_box() }
+    }
+    for _ in 0..samples {
+        let bit = choose.next() & 1
+        let idx = if bit == 0 { 0u64 } else { 1u64 + (choose.next() % POOL) }
+        let off = idx * 32u64
+        let t0 = std.perf.now_ns()
+        let out = bec.p256_shared(pool.view_of()[off..off + 32], peer.view_of())
+        let t1 = std.perf.now_ns()
+        let dt = t1 - t0
+        if out is .Some(v) { keep = keep ^ v[0].to_u64().black_box() } else { keep = keep ^ 0xffu64.black_box() }
+        if bit == 0 { acc0.add(dt) } else { acc1.add(dt) }
+    }
+    (report("p256-shared", acc0, acc1), keep)
+}
+
+priv fn measure_mlkem(samples: u64) -> (Report, u64) fails { bmlkem.KemError } {
+    let setup = Rng.new(0x4d4c4b454d000001u64)
+    let secrets: Vec<u8> = []
+    let cts: Vec<u8> = []
+    // One fixed (secret, ciphertext) pair, then random valid pairs.
+    for i in 0..(1u64 + POOL) {
+        let seed = if i == 0 { Vec.filled(64, 0x21u8) } else { setup.bytes(64) }
+        let (pk, sk) = bmlkem.keygen(seed.view_of())?
+        let m = if i == 0 { Vec.filled(32, 0x33u8) } else { setup.bytes(32) }
+        let (ct, ss) = bmlkem.encapsulate(pk.view_of(), m.view_of())?
+        append(mut secrets, sk.view_of())
+        append(mut cts, ct.view_of())
+        std.mem.volatile_zero(mut ss)
+    }
+    let acc0 = Acc.new()
+    let acc1 = Acc.new()
+    let keep: u64 = 0
+    let choose = Rng.new(0xc1a5500000000003u64)
+    for _ in 0..WARMUP {
+        let a = bmlkem.decapsulate(secrets.view_of()[0..2400], cts.view_of()[0..1088])?
+        let b = bmlkem.decapsulate(secrets.view_of()[2400..4800], cts.view_of()[1088..2176])?
+        keep = keep ^ a[0].to_u64().black_box()
+        keep = keep ^ b[0].to_u64().black_box()
+    }
+    for _ in 0..samples {
+        let bit = choose.next() & 1
+        let idx = if bit == 0 { 0u64 } else { 1u64 + (choose.next() % POOL) }
+        let so = idx * 2400u64
+        let co = idx * 1088u64
+        let t0 = std.perf.now_ns()
+        let ss = bmlkem.decapsulate(secrets.view_of()[so..so + 2400], cts.view_of()[co..co + 1088])?
+        let t1 = std.perf.now_ns()
+        let dt = t1 - t0
+        keep = keep ^ ss[0].to_u64().black_box()
+        if bit == 0 { acc0.add(dt) } else { acc1.add(dt) }
+    }
+    (report("mlkem768-decap", acc0, acc1), keep)
+}
+
+priv fn measure_mldsa(level: u64, name: str, samples: u64) -> (Report, u64) fails { bmldsa.SignError } {
+    let setup = Rng.new(0x4d4c445341000001u64 + level)
+    let seeds: Vec<u8> = []
+    let rands: Vec<u8> = []
+    for i in 0..(1u64 + POOL) {
+        if i == 0 {
+            append(mut seeds, Vec.filled(32, 0x51u8).view_of())
+            append(mut rands, Vec.filled(32, 0x52u8).view_of())
+        } else {
+            let a = setup.bytes(32)
+            let b = setup.bytes(32)
+            append(mut seeds, a.view_of())
+            append(mut rands, b.view_of())
+        }
+    }
+    let message = std.bytes.of_str("timing harness message")
+    let context: Vec<u8> = []
+    let acc0 = Acc.new()
+    let acc1 = Acc.new()
+    let keep: u64 = 0
+    let choose = Rng.new(0xc1a5500000000004u64 + level)
+    for _ in 0..WARMUP {
+        let a = bmldsa.sign(level, seeds.view_of()[0..32], context.view_of(), message.view_of(), rands.view_of()[0..32])?
+        let b = bmldsa.sign(level, seeds.view_of()[32..64], context.view_of(), message.view_of(), rands.view_of()[32..64])?
+        keep = keep ^ a[0].to_u64().black_box()
+        keep = keep ^ b[0].to_u64().black_box()
+    }
+    for _ in 0..samples {
+        let bit = choose.next() & 1
+        let idx = if bit == 0 { 0u64 } else { 1u64 + (choose.next() % POOL) }
+        let off = idx * 32u64
+        let t0 = std.perf.now_ns()
+        let sig = bmldsa.sign(level, seeds.view_of()[off..off + 32], context.view_of(), message.view_of(), rands.view_of()[off..off + 32])?
+        let t1 = std.perf.now_ns()
+        let dt = t1 - t0
+        keep = keep ^ sig[0].to_u64().black_box()
+        if bit == 0 { acc0.add(dt) } else { acc1.add(dt) }
+    }
+    (report(name, acc0, acc1), keep)
+}
+
+priv fn measure_aes(samples: u64) -> (Report, u64) {
+    let setup = Rng.new(0x4145533235360001u64)
+    let keys: Vec<u8> = []
+    let cts: Vec<u8> = []
+    let tags: Vec<u8> = []
+    let iv = Vec.filled(12, 0x77u8)
+    let aad = Vec.filled(13, 0x00u8)
+    let plain = Vec.filled(64, 0x5au8)
+    for i in 0..(1u64 + POOL) {
+        let key = if i == 0 { Vec.filled(32, 0x5eu8) } else { setup.bytes(32) }
+        append(mut keys, key.view_of())
+        let k = baes.Aes256.new(key.view_of())
+        let (ct, tag) = k.seal(iv.view_of(), aad.view_of(), plain.view_of())
+        defer k.wipe()
+        append(mut cts, ct.view_of())
+        append(mut tags, tag.view_of())
+    }
+    let acc0 = Acc.new()
+    let acc1 = Acc.new()
+    let keep: u64 = 0
+    let choose = Rng.new(0xc1a5500000000005u64)
+    for _ in 0..WARMUP {
+        let k0 = baes.Aes256.new(keys.view_of()[0..32])
+        let o0 = k0.open(iv.view_of(), aad.view_of(), cts.view_of()[0..64], tags.view_of()[0..16])
+        let k1 = baes.Aes256.new(keys.view_of()[32..64])
+        let o1 = k1.open(iv.view_of(), aad.view_of(), cts.view_of()[64..128], tags.view_of()[16..32])
+        if o0 is .Some(v) { keep = keep ^ v[0].to_u64().black_box() }
+        if o1 is .Some(v) { keep = keep ^ v[0].to_u64().black_box() }
+    }
+    for _ in 0..samples {
+        let bit = choose.next() & 1
+        let idx = if bit == 0 { 0u64 } else { 1u64 + (choose.next() % POOL) }
+        let ko = idx * 32u64
+        let co = idx * 64u64
+        let to = idx * 16u64
+        let t0 = std.perf.now_ns()
+        let k = baes.Aes256.new(keys.view_of()[ko..ko + 32])
+        let out = k.open(iv.view_of(), aad.view_of(), cts.view_of()[co..co + 64], tags.view_of()[to..to + 16])
+        let t1 = std.perf.now_ns()
+        let dt = t1 - t0
+        if out is .Some(v) { keep = keep ^ v[0].to_u64().black_box() } else { keep = keep ^ 0xffu64.black_box() }
+        if bit == 0 { acc0.add(dt) } else { acc1.add(dt) }
+    }
+    (report("aes256gcm-open", acc0, acc1), keep)
+}
+
+// ---- output ----
+
+priv fn print_row(r: Report) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let at = abs_f64(r.t)
+    let line = "${r.name}  n0=${r.n0} n1=${r.n1}  mean0=${r.mean0}ns mean1=${r.mean1}ns  t=${r.t}  |t|=${at}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, bmlkem.KemError, bmldsa.SignError } {
+    let args = std.os.args()
+    let which = if args.len() > 0 { args[0] } else { "all" }
+    let custom = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0u64 } else { 0u64 }
+    let header = "target  classes: n0=fixed, n1=random  (timings in ns; Welch's t)\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(header))?
+    let keep: u64 = 0
+    if which == "all" || which == "x25519" {
+        let (r, k) = measure_x25519(pick(custom, 4000u64))
+        keep = keep ^ k
+        print_row(r)?
+    }
+    if which == "all" || which == "p256" {
+        let (r, k) = measure_p256(pick(custom, 4000u64))
+        keep = keep ^ k
+        print_row(r)?
+    }
+    if which == "all" || which == "mlkem" {
+        let (r, k) = measure_mlkem(pick(custom, 20000u64))?
+        keep = keep ^ k
+        print_row(r)?
+    }
+    if which == "all" || which == "mldsa44" {
+        let (r, k) = measure_mldsa(44u64, "mldsa44-sign", pick(custom, 10000u64))?
+        keep = keep ^ k
+        print_row(r)?
+    }
+    if which == "all" || which == "mldsa87" {
+        let (r, k) = measure_mldsa(87u64, "mldsa87-sign", pick(custom, 5000u64))?
+        keep = keep ^ k
+        print_row(r)?
+    }
+    if which == "all" || which == "aes" {
+        let (r, k) = measure_aes(pick(custom, 200000u64))
+        keep = keep ^ k
+        print_row(r)?
+    }
+    let tail = "checksum=${keep}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(tail))?
+}
+
+priv fn pick(custom: u64, fallback: u64) -> u64 { if custom == 0 { fallback } else { custom } }
