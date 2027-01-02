@@ -1,0 +1,12 @@
+Package {
+    name: "timing"
+    version: "0.1.0"
+    entry: "timing.main"
+    caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "bec" }
+        Dep { name: "bmlkem" }
+        Dep { name: "bmldsa" }
+        Dep { name: "baes" }
+    ]
+}

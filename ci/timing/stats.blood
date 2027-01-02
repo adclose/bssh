@@ -1,0 +1,51 @@
+// Welch's t-test over two sets of timings, for the dudect-style harness in ci/timing.
+//
+// This only reports a number. A large |t| suggests the two classes' timing distributions differ; it
+// does not prove a leak, and a small |t| does not prove there is none. See README.md.
+
+namespace timing
+
+/// Running totals for one class of measurements (nanoseconds).
+@derive(Copy)
+pub struct Acc {
+    n: u64,
+    sum: f64,
+    sum_sq: f64,
+}
+
+pub fn Acc.new() -> Acc { Acc { n: 0, sum: 0.0, sum_sq: 0.0 } }
+
+pub fn Acc.add(mut a: Acc, ns: u64) {
+    let v = ns.to_f64()
+    a.n = a.n + 1
+    a.sum = a.sum + v
+    a.sum_sq = a.sum_sq + v * v
+}
+
+pub fn Acc.mean(a: Acc) -> f64 { if a.n == 0 { 0.0 } else { a.sum / a.n.to_f64() } }
+
+/// Unbiased sample variance (n - 1 denominator); 0 when there are fewer than two samples.
+pub fn Acc.variance(a: Acc) -> f64 {
+    if a.n < 2 { return 0.0 }
+    let nf = a.n.to_f64()
+    let m = a.mean()
+    let v = (a.sum_sq - nf * m * m) / (nf - 1.0)
+    if v < 0.0 { 0.0 } else { v }
+}
+
+/// Welch's t statistic for the difference of means. 0 when either class is empty or both have no
+/// variance and the same mean; ±infinity when both have no variance and their means differ, so a real
+/// difference between two constant sets is not reported as zero. Never divides by zero.
+pub fn welch(a: Acc, b: Acc) -> f64 {
+    if a.n == 0 || b.n == 0 { return 0.0 }
+    let diff = a.mean() - b.mean()
+    let se2 = a.variance() / a.n.to_f64() + b.variance() / b.n.to_f64()
+    if se2 <= 0.0 {
+        if diff == 0.0 { return 0.0 }
+        if diff > 0.0 { return std.f64.INFINITY }
+        return -std.f64.INFINITY
+    }
+    diff / se2.sqrt()
+}
+
+pub fn abs_f64(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
