@@ -270,3 +270,19 @@ Values returned by `get*` are yours to wipe.
 - `sshbuf_read`, `sshbuf_load_file`, `sshbuf_write_file`, `sshbuf_dump`: this package takes no
   capabilities (`caps: []`), so it does no I/O.
 - EC point and `BIGNUM` helpers: these belong with the cryptography (`bssl/`).
+
+## Measuring timing
+
+```sh
+blood build btiming.main -o btiming && ./btiming 20000
+```
+
+`timing/` times operations over a fixed secret and over random ones and compares the two with
+Welch's t-test, as dudect does. Two controls come first: a compare that stops at the first
+difference, which must be told apart, and one that does not, which must not.
+
+On an Apple Silicon Mac with 20,000 samples, AES-256-GCM, X25519, Ed25519 signing, P-256 with an
+ordinary scalar and ML-KEM-768 rejection showed no difference. P-256 with the scalar 1 against
+random ones does differ (|t| up to about 35): nearly every intermediate value is then zero. The
+source has no branch or index on the scalar and the cause is not established. A quiet result is
+not proof of constant time, and RSA, P-384, P-521 and ML-DSA are not measured.

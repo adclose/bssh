@@ -1,0 +1,15 @@
+namespace btiming
+
+test "the t-test tells apart what differs and not what does not" {
+    let same: Vec<(bool, u64)> = []
+    let apart: Vec<(bool, u64)> = []
+    for i in 0..1000u64 {
+        let second = i % 2 == 1
+        let noise = (i / 2) % 7
+        same.push((second, 100 + noise))
+        apart.push((second, 100 + noise + if second { 5u64 } else { 0u64 }))
+    }
+    assert std.f64.abs(t_statistic(same.view_of())) < 1.0
+    assert std.f64.abs(t_statistic(apart.view_of())) > 20.0
+    assert t_statistic(same.view_of()[0..4]) == 0.0
+}

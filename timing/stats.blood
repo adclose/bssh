@@ -1,0 +1,50 @@
+// Welch's t-test over two classes of timings, as dudect does it. New here, not translated.
+
+namespace btiming
+
+/// Running mean and variance (Welford).
+@derive(Copy)
+struct Class {
+    count: f64,
+    mean: f64,
+    spread: f64,
+}
+
+priv fn Class.new() -> Class { Class { count: 0.0, mean: 0.0, spread: 0.0 } }
+
+priv fn Class.add(c: Class, x: f64) -> Class {
+    let count = c.count + 1.0
+    let d = x - c.mean
+    let mean = c.mean + d / count
+    Class { count, mean, spread: c.spread + d * (x - mean) }
+}
+
+/// How many standard errors apart the two means are. 0 when there is too little to say.
+fn welch(a: Class, b: Class) -> f64 {
+    if a.count < 2.0 || b.count < 2.0 { return 0.0 }
+    let va = a.spread / (a.count - 1.0) / a.count
+    let vb = b.spread / (b.count - 1.0) / b.count
+    if va + vb <= 0.0 { return 0.0 }
+    (a.mean - b.mean) / std.f64.sqrt(va + vb)
+}
+
+/// The t statistic of `(class, nanoseconds)` samples, leaving out the slowest tenth, which is mostly
+/// the machine doing something else.
+pub fn t_statistic(samples: [(bool, u64)]) -> f64 {
+    if samples.len < 10 { return 0.0 }
+    let times: Vec<u64> = []
+    for i in 0..samples.len {
+        let (_, ns) = samples[i]
+        times.push(ns)
+    }
+    times.sort()
+    let cut = times[times.len() * 9 / 10]
+    let a = Class.new()
+    let b = Class.new()
+    for i in 0..samples.len {
+        let (second, ns) = samples[i]
+        if ns > cut { continue }
+        if second { b = b.add(ns.to_f64()) } else { a = a.add(ns.to_f64()) }
+    }
+    welch(a, b)
+}
