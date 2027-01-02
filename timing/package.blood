@@ -1,0 +1,7 @@
+Package {
+    name: "btiming"
+    version: "0.1.0"
+    entry: "btiming.main"
+    caps: [.Env, .Clock, .Stdio]
+    deps: [Dep { name: "baes" }, Dep { name: "bec" }, Dep { name: "bmlkem" }]
+}

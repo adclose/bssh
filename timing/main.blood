@@ -1,0 +1,189 @@
+// Looks for operations whose time depends on a secret: each is timed over a fixed secret and over
+// random ones, mixed at random, and Welch's t-test says whether the two can be told apart.
+//
+//     blood run btiming.main -- [SAMPLES]
+//
+// A large |t| is evidence of a leak. A small one is NOT evidence of none: it says only that this
+// many samples on this machine, with this clock, did not show one.
+
+namespace btiming
+
+/// |t| past this is very unlikely by chance.
+const THRESHOLD: f64 = 4.5
+
+@derive(Copy)
+enum Target { Leaky, Constant, AesGcm, X25519, Ed25519, P256, P256One, MlKemReject }
+
+priv fn name(t: Target) -> str {
+    match t {
+        .Leaky => "control: early-exit compare (must differ)",
+        .Constant => "control: full compare",
+        .AesGcm => "AES-256-GCM seal, by key",
+        .X25519 => "X25519, by scalar",
+        .Ed25519 => "Ed25519 sign, by seed",
+        .P256 => "P-256 public key, by scalar",
+        .P256One => "P-256 public key, scalar 1 against random",
+        .MlKemReject => "ML-KEM-768 decapsulate, valid or not",
+    }
+}
+
+/// xorshift64*. Only chooses inputs and their order; nothing here is secret.
+priv fn next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    state.wrapping_mul(0x2545f4914f6cdd1d)
+}
+
+priv fn random(mut state: u64, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push((next(mut state) >> 56).to_u8()) }
+    out
+}
+
+priv fn repeated(byte: u8, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(byte) }
+    out
+}
+
+/// A scalar that is 1: the fixed secret for the curves.
+priv fn one(n: u64) -> Vec<u8> {
+    let out = repeated(0u8, n)
+    out[n - 1] = 1u8
+    out
+}
+
+priv fn early_exit(a: [u8], b: [u8]) -> u64 {
+    for i in 0..a.len {
+        if a[i] != b[i] { return i }
+    }
+    a.len
+}
+
+priv fn full(a: [u8], b: [u8]) -> u64 {
+    let diff = 0u8
+    for i in 0..a.len { diff = diff | (a[i] ^ b[i]) }
+    diff.to_u64()
+}
+
+/// Nanoseconds for one run of `t` on `input`. Setting up stays outside the clock.
+priv fn time(t: Target, input: [u8], fixed: [u8]) -> u64 needs { std.sys.Clock } {
+    let start = 0u64
+    let seen = 0u64
+    match t {
+        .Leaky => {
+            start = std.sys.Clock.now()
+            seen = early_exit(input, fixed).black_box()
+        },
+        .Constant => {
+            start = std.sys.Clock.now()
+            seen = full(input, fixed).black_box()
+        },
+        .AesGcm => {
+            let key = baes.Aes256.new(input)
+            let iv = repeated(7u8, 12)
+            let text = repeated(9u8, 1024)
+            start = std.sys.Clock.now()
+            let (out, _) = key.seal(iv.view_of(), iv.view_of(), text.view_of())
+            seen = out[0].to_u64().black_box()
+        },
+        .X25519 => {
+            let point = repeated(9u8, 32)
+            start = std.sys.Clock.now()
+            seen = if bec.x25519(input, point.view_of()).is_some().black_box() { 1u64 } else { 0u64 }
+        },
+        .Ed25519 => {
+            let message = repeated(3u8, 64)
+            start = std.sys.Clock.now()
+            seen = if bec.ed25519_sign(input, message.view_of()).is_some().black_box() { 1u64 } else { 0u64 }
+        },
+        .P256 | .P256One => {
+            start = std.sys.Clock.now()
+            seen = if bec.p256_public(input).is_some().black_box() { 1u64 } else { 0u64 }
+        },
+        .MlKemReject => {
+            // `fixed` is the secret key here and `input` the ciphertext.
+            start = std.sys.Clock.now()
+            let shared: Option<Vec<u8>> = try bmlkem.decapsulate(fixed, input)
+            seen = if shared.is_some().black_box() { 1u64 } else { 0u64 }
+        },
+    }
+    let end = std.sys.Clock.now()
+    let _ = seen.black_box()
+    end - start
+}
+
+priv fn measure(t: Target, samples: u64) -> f64 needs { std.sys.Clock } fails { bmlkem.KemError } {
+    let state = 0x9e3779b97f4a7c15u64
+    let size = match t {
+        .Leaky | .Constant => 4096u64,
+        .AesGcm | .X25519 | .Ed25519 | .P256 | .P256One => 32u64,
+        .MlKemReject => 1088u64,
+    }
+    // What `time` is given beside the input, and the input of the fixed class.
+    let beside = repeated(0x5au8, size)
+    let first = match t {
+        .Leaky | .Constant => beside.clone(),
+        .X25519 | .P256One => one(32),
+        // An ordinary scalar, held fixed.
+        .P256 => {
+            let k = random(mut state, 32)
+            k[0] = k[0] & 0x7fu8
+            k
+        },
+        .AesGcm | .Ed25519 => repeated(0u8, 32),
+        .MlKemReject => {
+            let (public, secret) = bmlkem.keygen(random(mut state, 64).view_of())?
+            let (ciphertext, _) = bmlkem.encapsulate(public.view_of(), random(mut state, 32).view_of())?
+            beside = secret
+            ciphertext
+        },
+    }
+    let taken: Vec<(bool, u64)> = []
+    for _ in 0..samples {
+        let second = (next(mut state) >> 63) == 1
+        // Both classes do exactly the same work to build their input, reading and writing the same
+        // bytes, so that the clock starts from the same state for either.
+        let drawn = random(mut state, first.len())
+        // A scalar must be below the group order.
+        match t {
+            .P256 | .P256One => drawn[0] = drawn[0] & 0x7fu8,
+            _ => {},
+        }
+        let pick = if second { 0xffu8 } else { 0u8 }
+        let input: Vec<u8> = []
+        for i in 0..first.len() { input.push((drawn[i] & pick.black_box()) | (first[i] & (pick.black_box() ^ 0xffu8))) }
+        taken.push((second, time(t, input.view_of(), beside.view_of())))
+    }
+    t_statistic(taken.view_of())
+}
+
+/// A line on standard output; a closed one is not worth stopping for.
+priv fn say(line: str) needs { std.sys.Stdio } {
+    let wrote: Option<()> = try std.sys.Stdio.write_out("${line}\n")
+    let _ = wrote
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let samples = if args.len() > 0 {
+            let asked: Option<u64> = try std.num.parse_u64(args[0])
+            asked ?? 20000u64
+        } else {
+            20000u64
+        }
+        say("${samples} samples each; |t| above ${THRESHOLD} means the classes can be told apart")
+        for t in [Target.Leaky, Target.Constant, Target.AesGcm, Target.X25519, Target.Ed25519, Target.P256, Target.P256One, Target.MlKemReject] {
+            let result: Option<f64> = try measure(t, samples)
+            if result is .Some(score) {
+                let verdict = if std.f64.abs(score) > THRESHOLD { "DIFFERS" } else { "no difference seen" }
+                say("${name(t)}: t = ${score} (${verdict})")
+            } else {
+                say("${name(t)}: could not be run")
+            }
+        }
+        0u8
+    }
+}
