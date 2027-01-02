@@ -14,9 +14,13 @@ blood run --release -- mlkem 20000    # one target, N iterations (classes chosen
 blood run --release -- x25519 4000
 ```
 
-Targets: `x25519`, `p256`, `mlkem`, `mldsa44`, `mldsa87`, `aes`, or `all`. The first argument is the
-target and an optional second is the number of measured iterations (split at random between the two
-classes). Use `--release`.
+Targets: `x25519`, `p256`, `mlkem`, `mldsa44`, `mldsa87`, `aes`, `controls`, `control-leaky`,
+`control-constant`, or `all`. The first argument is the target and an optional second is the number
+of measured iterations (split at random between the two classes). Use `--release`.
+
+The two controls calibrate the report: `control-leaky` is an early-exit byte compare (it must show a
+large |t|), and `control-constant` is a full-read compare (it should not). If the leaky control does
+not stand out on a machine, do not read the other targets' numbers from that run.
 
 ## What it does
 
@@ -44,6 +48,8 @@ What is timed, and what the "secret" is:
 
 | Target | Operation | Secret |
 | --- | --- | --- |
+| `control-leaky` | early-exit compare of 4096 bytes | the input (should differ) |
+| `control-constant` | full-read compare of 4096 bytes | the input |
 | `x25519` | `bec.x25519(scalar, peer)` | the 32-byte scalar, fixed peer point |
 | `p256-shared` | `bec.p256_shared(scalar, peer)` | the 32-byte scalar, fixed generator point |
 | `mlkem768-decap` | `bmlkem.decapsulate(secret, ciphertext)` | the 2400-byte secret key (with its matching ciphertext) |

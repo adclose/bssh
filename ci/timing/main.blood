@@ -58,6 +58,58 @@ priv fn append(mut dst: Vec<u8>, src: [u8]) {
     for x in src { dst.push(x) }
 }
 
+// ---- controls: a known leaky compare and a constant-time one ----
+
+/// Early-exit byte compare: stops at the first differing byte. Known to leak its position.
+priv fn early_exit(a: [u8], b: [u8]) -> u64 {
+    for i in 0..a.len {
+        if a[i] != b[i] { return i }
+    }
+    a.len
+}
+
+/// Full compare: every byte is read, whatever the input.
+priv fn full_compare(a: [u8], b: [u8]) -> u64 {
+    let diff = 0u8
+    for i in 0..a.len { diff = diff | (a[i] ^ b[i]) }
+    diff.to_u64()
+}
+
+priv fn measure_control(leaky: bool, samples: u64) -> (Report, u64) {
+    let setup = Rng.new(0x636f6e74726f6c01u64)
+    let size = 4096u64
+    let pool_size = 16u64
+    let pool: Vec<u8> = []
+    append(mut pool, Vec.filled(size, 0x00u8).view_of())
+    for _ in 0..pool_size {
+        let v = setup.bytes(size)
+        append(mut pool, v.view_of())
+    }
+    // `other` is the reference side both classes compare against.
+    let other = Vec.filled(size, 0x00u8)
+    let acc0 = Acc.new()
+    let acc1 = Acc.new()
+    let keep: u64 = 0
+    let choose = Rng.new(if leaky { 0xc1a5500000000006u64 } else { 0xc1a5500000000007u64 })
+    for _ in 0..WARMUP {
+        let a = if leaky { early_exit(pool.view_of()[0..size], other.view_of()) } else { full_compare(pool.view_of()[0..size], other.view_of()) }
+        let b = if leaky { early_exit(pool.view_of()[size..2 * size], other.view_of()) } else { full_compare(pool.view_of()[size..2 * size], other.view_of()) }
+        keep = keep ^ a.black_box() ^ b.black_box()
+    }
+    for _ in 0..samples {
+        let bit = choose.next() & 1
+        let idx = if bit == 0 { 0u64 } else { 1u64 + (choose.next() % pool_size) }
+        let off = idx * size
+        let t0 = std.perf.now_ns()
+        let r = if leaky { early_exit(pool.view_of()[off..off + size], other.view_of()) } else { full_compare(pool.view_of()[off..off + size], other.view_of()) }
+        let t1 = std.perf.now_ns()
+        let dt = t1 - t0
+        keep = keep ^ r.black_box()
+        if bit == 0 { acc0.add(dt) } else { acc1.add(dt) }
+    }
+    (report(if leaky { "control-leaky" } else { "control-constant" }, acc0, acc1), keep)
+}
+
 // ---- the five measurements ----
 
 priv fn measure_x25519(samples: u64) -> (Report, u64) {
@@ -278,6 +330,16 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio }
     let header = "target  classes: n0=fixed, n1=random  (timings in ns; Welch's t)\n"
     std.sys.Stdio.write_out(std.bytes.of_str(header))?
     let keep: u64 = 0
+    if which == "all" || which == "controls" || which == "control-leaky" {
+        let (r, k) = measure_control(true, pick(custom, 20000u64))
+        keep = keep ^ k
+        print_row(r)?
+    }
+    if which == "all" || which == "controls" || which == "control-constant" {
+        let (r, k) = measure_control(false, pick(custom, 20000u64))
+        keep = keep ^ k
+        print_row(r)?
+    }
     if which == "all" || which == "x25519" {
         let (r, k) = measure_x25519(pick(custom, 4000u64))
         keep = keep ^ k
